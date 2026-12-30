@@ -1,0 +1,26 @@
+:root { font: 14px "Segoe UI", Arial, sans-serif; color: #23384d; background: #f5f8fb; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 8px; padding: 10px 24px; background: white; border-bottom: 1px solid #d7e1e9; }
+strong { color: #18354c; font-size: 19px; letter-spacing: -.5px; }
+em { color: #009fc4; font-style: normal; }
+h1 { margin: 0 4px 0 12px; padding-left: 20px; border-left: 1px solid #d7e1e9; font-size: 18px; font-weight: 600; }
+#issue { padding: 4px 8px; border-radius: 5px; background: #eaf3fa; color: #256283; font-weight: 600; overflow-wrap: anywhere; }
+button { margin-left: auto; padding: 8px 16px; border: 0; border-radius: 6px; background: #174f77; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+button:hover:enabled { background: #013f53; }
+button:disabled { opacity: .6; cursor: wait; }
+:focus-visible { outline: 2px solid #01b1d9; outline-offset: 2px; }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 18px; background: white; border: 1px solid #d7e1e9; border-radius: 10px; }
+#message { margin: 24px; text-align: center; color: #52677b; }
+#content { flex: 1; overflow: auto; margin: 0; padding: 18px 22px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font: 14px/1.55 "Cascadia Mono", Consolas, monospace; }
+@media (max-width: 640px) {
+  header { padding: 8px 12px; flex-wrap: wrap; }
+  strong { display: none; }
+  h1 { margin: 0; padding: 0; border: 0; font-size: 16px; }
+  main { margin: 8px; }
+  #content { padding: 12px; }
+}
+#archive { margin-left: auto; padding: 7px 10px; font: inherit; color: inherit; border: 1px solid #b8d9e1; border-radius: 6px; background: white; }
+#archive ~ button { margin-left: 0; }
+@media (max-width: 880px) {
+  header:has(#archive) { flex-wrap: wrap; }
+}

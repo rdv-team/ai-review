@@ -1,21 +1,18 @@
-"""Task-scoped full-file comparison for review initialization and local viewing."""
+"""Task-scoped full-file comparison for review initialization and inline viewing."""
 
 from __future__ import annotations
 
 import os
 import re
 import subprocess
-import sys
-import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterator, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from review_tasks.infrastructure.git import ToolError, run_git
-from review_tasks.review_init.prompt_config import DiffViewerConfig
+from review_tasks.infrastructure.locks import task_lock as task_lock
 from review_tasks.review_init.task_scope import (
     DeletedSpan, DiffHunk, DiffLine, NetOldEntry, NetOldLineState, ScopeAmbiguity,
     TaskScopeError, TaskScopeIntegrityError, apply_net_old_hunks, materialize_before,
@@ -53,118 +50,6 @@ class ComparisonSummary(BaseModel):
     state: Literal["ready", "empty", "unavailable"]
     warnings: list[ComparisonWarning] = Field(default_factory=list)
     error: ComparisonError | None = None
-
-
-TOOL_MISSING_EXIT_CODE = 24
-
-COMPARISON_LAUNCHER = "open-changes.cmd"
-
-
-def render_launcher(viewer: DiffViewerConfig) -> str:
-    """Build the only owner of application lookup and fixed viewer arguments."""
-    applications = {
-        "kdiff3": ("kdiff3.exe", "KDiff3", " --L1 Before --L2 After"),
-        "meld": ("Meld.exe", "Meld", ""),
-        "winmerge": ("WinMergeU.exe", "WinMerge", ""),
-    }
-    executable, directory, suffix = applications[viewer.tool]
-    locations = [
-        rf"%ProgramFiles%\{directory}\{executable}",
-        rf"%ProgramFiles(x86)%\{directory}\{executable}",
-        rf"%LocalAppData%\Programs\{directory}\{executable}",
-        rf"%LocalAppData%\{directory}\{executable}",
-    ]
-    candidates = " ".join(f'"{path}"' for path in locations)
-    # Quotes/control characters are rejected by the typed configuration.
-    # Batch percent doubling and disabled delayed expansion preserve literal
-    # %, !, ^, &, parentheses, spaces, and Unicode without a second CMD parse.
-    override = viewer.executable.replace("%", "%%")
-    prefix = " /r" if viewer.tool == "winmerge" else ""
-    script = f'''@echo off
-setlocal DisableDelayedExpansion
-"%SystemRoot%\\System32\\chcp.com" 65001 >nul
-set "DIFF_VIEWER_EXE={override}"
-if defined DIFF_VIEWER_EXE goto check
-for %%I in ({executable}) do set "DIFF_VIEWER_EXE=%%~$PATH:I"
-if defined DIFF_VIEWER_EXE goto check
-for %%I in ({candidates}) do if exist "%%~I" if not defined DIFF_VIEWER_EXE set "DIFF_VIEWER_EXE=%%~I"
-:check
-if not defined DIFF_VIEWER_EXE goto missing
-if not exist "%DIFF_VIEWER_EXE%" goto missing
-if exist "%DIFF_VIEWER_EXE%\\" goto missing
-start "" "%DIFF_VIEWER_EXE%"{prefix} "%~dp0before" "%~dp0after"{suffix}
-if errorlevel 1 exit /b 1
-exit /b 0
-:missing
-echo Selected diff viewer {viewer.tool} is unavailable. Configure diff_viewer.executable or install the selected application. 1>&2
-if /I not "%~1"=="--service" pause
-exit /b 24
-'''
-    # CMD can misread UTF-8 batch files with LF after a codepage switch/GOTO.
-    # CRLF is a platform requirement of this executable artifact, not of data.
-    return script.replace("\n", "\r\n")
-
-
-class ComparisonLaunchError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def launch_comparison(script: Path) -> None:
-    if sys.platform != "win32":
-        raise ComparisonLaunchError("changes_platform_unsupported", "Запуск внешнего сравнения доступен в Windows.")
-    processor = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe"
-    # Use a fixed basename and cwd so metacharacters in the task path never enter CMD syntax.
-    result = subprocess.run(
-        [str(processor), "/d", "/c", f"{COMPARISON_LAUNCHER} --service"],
-        cwd=script.parent, timeout=10, check=False,
-        env=dict(os.environ),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if result.returncode == TOOL_MISSING_EXIT_CODE:
-        raise ComparisonLaunchError("changes_tool_missing", "Выбранное приложение сравнения не найдено. Проверьте diff_viewer.executable или установите выбранный инструмент.")
-    if result.returncode != 0:
-        raise ComparisonLaunchError("changes_open_failed", "Не удалось запустить выбранное приложение сравнения.")
-
-
-@contextmanager
-def task_lock(task_dir: Path, *, timeout: float = 5.0) -> Iterator[None]:
-    task_dir = task_dir.resolve()
-    task_dir.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the file: unlinking it could let a third process lock another inode.
-    lock_path = task_dir.parent / f".{task_dir.name}.changes.lock"
-    with lock_path.open("a+b") as handle:
-        handle.seek(0, 2)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                handle.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Каталог сравнения занят: {task_dir}")
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 TASK_SCOPE = ComparisonWarning(
@@ -411,8 +296,7 @@ def _partial_warning(source: ComparisonSource, path: str,
     )
 
 
-def write_comparison(task: str, task_dir: Path, sources: list[ComparisonSource], *,
-                     viewer: DiffViewerConfig | None = None) -> ComparisonSummary:
+def write_comparison(task: str, task_dir: Path, sources: list[ComparisonSource]) -> ComparisonSummary:
     """Write under the caller's task_lock, after the task directory's final reset."""
     task_dir = task_dir.resolve()
     changes = task_dir / "_review_info" / "changes"
@@ -421,10 +305,6 @@ def write_comparison(task: str, task_dir: Path, sources: list[ComparisonSource],
         changes.mkdir(parents=True)
         for side in ("before", "after"):
             (changes / side).mkdir()
-        # Preserve CMD-required CRLF; the shared LF writer is for other text.
-        (changes / COMPARISON_LAUNCHER).write_bytes(
-            render_launcher(viewer or DiffViewerConfig()).encode("utf-8"),
-        )
         exported = 0
         unique = list(dict.fromkeys(sources))
         for index, source in enumerate(unique, 1):

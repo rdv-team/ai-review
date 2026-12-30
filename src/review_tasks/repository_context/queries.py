@@ -6,14 +6,14 @@ from pathlib import Path
 from time import monotonic
 from typing import BinaryIO
 
-from ..infrastructure.git import ToolError, git_result, run_git, stream_git
-from .sources import RepositorySource, normalize_path, source_label, validate_source
+from ..infrastructure.git import GitTimeoutError, git_result, run_git, stream_git
+from .sources import QueryError, RepositorySource, normalize_path, source_label, validate_source
 
 
 def _remaining(deadline: float) -> float:
     remaining = deadline - monotonic()
     if remaining <= 0:
-        raise ToolError("Превышено время ожидания Git-команды. Сузьте запрос или укажите --repository.")
+        raise GitTimeoutError("Превышено время ожидания Git-команды. Сузьте запрос или укажите repository.")
     return remaining
 
 
@@ -21,7 +21,7 @@ def code_search(source: RepositorySource | list[RepositorySource], search_text: 
                 file_patterns: list[str] | None = None, case_sensitive: bool = False,
                 use_perl_regexp: bool = False) -> str:
     if not search_text.strip() or "\0" in search_text:
-        raise ToolError("search-text не должен быть пустым или содержать NUL.")
+        raise QueryError("search_text не должен быть пустым или содержать NUL.")
     patterns = [normalize_path(pattern, pattern=True) for pattern in file_patterns or [] if pattern]
     args = ["--no-pager", "grep"]
     if not case_sensitive:
@@ -39,13 +39,16 @@ def code_search(source: RepositorySource | list[RepositorySource], search_text: 
         try:
             result = git_result([*args, item.target, "--", *patterns], cwd=Path(item.repo_path),
                                 timeout=_remaining(deadline), local_only=True)
-        except ToolError as exc:
-            raise ToolError(f"{source_label(item, sources)}: {exc} Сузьте --file-pattern или --repository.") from exc
+        except GitTimeoutError as exc:
+            hint = "Ограничьте поиск через file_pattern или repository."
+            raise QueryError(f"{source_label(item, sources)}: {exc} {hint}",
+                             public_message=f"{item.id}. Превышено время ожидания Git-команды. {hint}") from exc
         if result.returncode == 1 and not result.stderr:
             continue
         if result.returncode:
             error = result.stderr.decode("utf-8", errors="replace").strip()
-            raise ToolError(f"{source_label(item, sources)}: ошибка git grep: {error}")
+            raise QueryError(f"{source_label(item, sources)}: ошибка git grep: {error}",
+                             public_message="Ошибка git grep. Проверьте search_text и file_pattern.")
         for line in result.stdout.decode("utf-8", errors="replace").rstrip("\n").split("\n"):
             parts = line.split(":", 3)
             if len(parts) != 4 or not parts[2].isdigit():
@@ -65,7 +68,7 @@ def code_search(source: RepositorySource | list[RepositorySource], search_text: 
     if truncated:
         output.append(
             f"Note: Showing the first 100 matches across {len(matched_files)} matching files. "
-            "Some files are partially shown or omitted entirely. Narrow file_patterns or --repository to see the rest.\n"
+            "Some files are partially shown or omitted entirely. Use file_pattern or repository to narrow the search.\n"
         )
     labels = {item.id: source_label(item, sources) for item in sources}
     previous = None
@@ -82,7 +85,7 @@ def code_search(source: RepositorySource | list[RepositorySource], search_text: 
 def file_find(source: RepositorySource | list[RepositorySource], query_name: str, *, case_sensitive: bool = False) -> str:
     missing = "// The file was not found"
     if "\0" in query_name:
-        raise ToolError("query-name не должен содержать NUL.")
+        raise QueryError("query_name не должен содержать NUL.")
     sources = source if isinstance(source, list) else [source]
     deadline = monotonic() + 10
     for item in sources:
@@ -129,7 +132,7 @@ def file_read(source: RepositorySource | list[RepositorySource], file_path: str,
     start = max(start_line or 1, 1)
     end = max(end_line or 0, 0)
     if end and start > end:
-        raise ToolError(f"Неверный диапазон строк: start-line {start} больше end-line {end}.")
+        raise QueryError(f"Неверный диапазон строк: start_line {start} больше end_line {end}.")
     sources = source if isinstance(source, list) else [source]
     deadline = monotonic() + 30
     matches = []
@@ -142,10 +145,11 @@ def file_read(source: RepositorySource | list[RepositorySource], file_path: str,
         if object_type.strip() == b"blob":
             matches.append(item)
     if not matches:
-        raise ToolError(f"Файл {path} не найден в выбранных ревизиях или не обозначает blob.")
+        raise QueryError(f"Файл {path} не найден в выбранных ревизиях или не обозначает blob.")
     if len(matches) > 1:
         available = "; ".join(source_label(item, sources) for item in matches)
-        raise ToolError(f"Путь {path} неоднозначен. Укажите --repository <ID>. Совпадения: {available}")
+        raise QueryError(f"Путь {path} неоднозначен. Укажите ID в repository. Совпадения: {available}",
+                         public_message=f"Путь {path} неоднозначен. Укажите repository: " + ", ".join(item.id for item in matches))
     selected_source = matches[0]
     limit = min(500, end - start + 1) if end else 500
     selected: list[str] = []
@@ -168,7 +172,7 @@ def file_read(source: RepositorySource | list[RepositorySource], file_path: str,
                cwd=Path(selected_source.repo_path), timeout=_remaining(deadline), local_only=True)
     _remaining(deadline)
     if total > 0 and start > total:
-        raise ToolError(f"В файле {path} только {total} строк; запрошено начало {start}.")
+        raise QueryError(f"В файле {path} только {total} строк; запрошено начало {start}.")
     effective_end = min(end, total) if end else total
     truncated = effective_end - start + 1 > 500
     output = [f"File: {path} (Total lines: {total})\n",

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Аналитика ревью · RDV AIR</title>
+    <link rel="stylesheet" href="agent-log.css">
+    <link rel="stylesheet" href="analytics.css">
+  </head>
+  <body>
+    <header>
+      <img src="icons/rdv-swift.svg" alt="" width="44" height="40">
+      <strong>RDV <em>AIR</em></strong>
+      <h1>Аналитика ревью</h1>
+      <button id="refresh" type="button" disabled>Обновить</button>
+    </header>
+    <main>
+      <p id="message" role="status">Загружаем аналитику…</p>
+      <table id="history" aria-label="Успешные ревью" hidden>
+        <thead><tr id="columns"></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </main>
+    <script src="api.js"></script>
+    <script src="issue.js"></script>
+    <script src="status.js"></script>
+    <script src="analytics.js"></script>
+  </body>
+</html>

@@ -292,7 +292,7 @@ def resolve_task_source(ref: str, task: str, *, candidate_commits: list[Commit] 
 
     `git log --grep` — грубый префильтр; точный отбор выполняет
     `filter_commits_for_task` с граничной семантикой ключа (D2), единой с
-    выбором MR-кандидатов: `PROSV-50` не матчит `PROSV-503`.
+    выбором MR-кандидатов: `TASK-50` не матчит `TASK-503`.
     """
     candidates = find_commits(ref, task, cwd=cwd) if candidate_commits is None else candidate_commits
     commits = filter_commits_for_task(candidates, task)
@@ -520,6 +520,41 @@ def resolve_commit_sources(
              if mr_id is None else resolve_mr_source(remote, context.ref, task, mr_id, cwd=context.root, refresh=refresh))
             for context in contexts]
 
+
+
+def _fetch_review_revision(ref: str, remote: str, *, cwd: Path) -> str:
+    """Fetch the selected revision without advancing the local review branch."""
+    if re.fullmatch(r'[0-9a-fA-F]{40}', ref):
+        run_git(['fetch', '--refmap=', remote, ref], cwd=cwd)
+        return rev_parse_sha(ref, cwd=cwd)
+    branch = local_review_branch(ref, cwd=cwd)
+    if branch:
+        upstream = branch_upstream(branch, cwd=cwd)
+        if not upstream or upstream.remote != remote or not upstream.merge_ref.startswith('refs/heads/'):
+            raise ToolError(f"У ветки '{branch.name}' нет подходящего upstream для '{remote}'.")
+    else:
+        short = ref.removeprefix('refs/remotes/')
+        if short == f'{remote}/HEAD':
+            linked = git_text(['symbolic-ref', f'refs/remotes/{short}'], cwd=cwd).strip()
+            short = linked.removeprefix('refs/remotes/')
+        if not short.startswith(f'{remote}/'):
+            raise ToolError(f"Не удалось определить ветку '{ref}' на remote '{remote}'.")
+        upstream = BranchUpstream(remote, 'refs/heads/' + short[len(remote) + 1:])
+
+    # An explicit refspec fails if the remote branch vanished, even in a single-branch clone.
+    run_git(['check-ref-format', upstream.merge_ref], cwd=cwd)
+    run_git(['fetch', '--refmap=', remote, f'+{upstream.merge_ref}:{upstream.tracking_ref}'], cwd=cwd)
+    if branch:
+        _, revision = ensure_fast_forward_possible(branch, upstream, cwd=cwd)
+        return revision
+    return rev_parse_sha(upstream.tracking_ref, cwd=cwd)
+
+
+def fresh_commit_shas(task: str, ref: str, remote: str, mr_id: int | None, *, cwd: Path) -> set[str]:
+    revision = _fetch_review_revision(ref, remote, cwd=cwd)
+    if mr_id is not None:
+        return resolve_mr_source(remote, revision, task, mr_id, cwd=cwd).task_shas
+    return resolve_task_source(revision, task, cwd=cwd).task_shas
 
 
 def _after_shas(context: RepositoryContext, source: SourceResolution, boundary: str) -> set[str]:

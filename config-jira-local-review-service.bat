@@ -46,38 +46,16 @@ set "DEFAULT_PORT=8765"
 set /p "SERVICE_PORT=Порт [%DEFAULT_PORT%]: "
 if "%SERVICE_PORT%"=="" set "SERVICE_PORT=%DEFAULT_PORT%"
 
-set "DEFAULT_TOKEN=%REVIEW_TASKS_SERVICE_TOKEN%"
-if "%DEFAULT_TOKEN%"=="" (
-  set "TOKEN_PROMPT=Token для расширения Chrome [сгенерировать новый]: "
-) else (
-  set "TOKEN_PROMPT=Token для расширения Chrome [%DEFAULT_TOKEN%]: "
-)
-set /p "SERVICE_TOKEN=!TOKEN_PROMPT!"
-if "%SERVICE_TOKEN%"=="" set "SERVICE_TOKEN=%DEFAULT_TOKEN%"
-if "%SERVICE_TOKEN%"=="" (
-  for /f "usebackq delims=" %%G in (`powershell -NoProfile -Command "[guid]::NewGuid().ToString()" 2^>nul`) do set "SERVICE_TOKEN=%%G"
-)
-if "%SERVICE_TOKEN%"=="" set "SERVICE_TOKEN=%RANDOM%-%RANDOM%-%RANDOM%-%RANDOM%"
-set "REVIEW_TASKS_SERVICE_TOKEN=%SERVICE_TOKEN%"
-echo   ^(скопируйте в popup: Локальный сервис -^> Token^)
+echo Заранее создайте файл пользователей рядом с service.json или укажите полный путь.
+set "USERS_FILE=users.json"
+set /p "USERS_FILE=Файл пользователей [users.json]: "
 echo.
 
-echo --- [2/4] Агенты для фонового ревью (необязательно) ---
-echo IDE ^(Codex / Cursor / OpenCode^) выбирается в расширении, не здесь.
-echo Это не выбор IDE: здесь только проверка CLI.
-echo Если codex/agent/opencode есть в PATH, путь вводить не нужно.
+echo --- [2/4] OpenCode для фонового ревью ---
+echo Если opencode есть в PATH, путь вводить не нужно.
 echo.
 
-call :prompt_optional_executable "Codex CLI" codex REVIEW_TASKS_CODEX_BIN CODEX_BIN
-call :prompt_optional_executable "Cursor Agent CLI" agent REVIEW_TASKS_CURSOR_BIN CURSOR_BIN
 call :prompt_optional_executable "OpenCode CLI" opencode REVIEW_TASKS_OPENCODE_BIN OPENCODE_BIN
-
-set "DEFAULT_CURSOR_MODEL=%REVIEW_TASKS_CURSOR_MODEL%"
-if "%DEFAULT_CURSOR_MODEL%"=="" set "DEFAULT_CURSOR_MODEL=composer-2.5-fast"
-set /p "CURSOR_MODEL=Модель Cursor Agent [%DEFAULT_CURSOR_MODEL%]: "
-if "%CURSOR_MODEL%"=="" set "CURSOR_MODEL=%DEFAULT_CURSOR_MODEL%"
-set "REVIEW_TASKS_CURSOR_MODEL=%CURSOR_MODEL%"
-echo   ^(используется только для IDE Cursor^)
 echo.
 
 echo --- [3/4] GitLab MR discovery (необязательно) ---
@@ -142,25 +120,13 @@ echo.
 
 echo ========== Готово к записи service.json ==========
 echo   URL:     http://%SERVICE_HOST%:%SERVICE_PORT%
-echo   Token:   %SERVICE_TOKEN%
-echo            -^> popup: Локальный сервис -^> Token
+echo   Файл пользователей: !USERS_FILE!
 echo.
-if defined CODEX_BIN (
-  echo   Codex:   %CODEX_BIN%
-) else (
-  echo   Codex:   не настроен ^(ревью через Codex не запустится^)
-)
-if defined CURSOR_BIN (
-  echo   Cursor:  %CURSOR_BIN%
-) else (
-  echo   Cursor:  не настроен ^(ревью через Cursor не запустится^)
-)
 if defined OPENCODE_BIN (
   echo   OpenCode: %OPENCODE_BIN%
 ) else (
   echo   OpenCode: не настроен ^(ревью через OpenCode не запустится^)
 )
-echo   Модель:  %CURSOR_MODEL%
 echo.
 if defined GITLAB_INSTANCE_ARGS (
   echo   GitLab instances:
@@ -179,9 +145,7 @@ set /p "START_CONFIRM=Нажмите Enter для записи... "
 echo Запись service.json...
 echo.
 
-set "CONFIG_CMD=%REVIEW_TASKS_CMD% local-service config --host "%SERVICE_HOST%" --port %SERVICE_PORT% --token "%SERVICE_TOKEN%" --cursor-model "%CURSOR_MODEL%""
-if defined REVIEW_TASKS_CODEX_BIN set "CONFIG_CMD=%CONFIG_CMD% --codex-bin "%REVIEW_TASKS_CODEX_BIN%""
-if defined REVIEW_TASKS_CURSOR_BIN set "CONFIG_CMD=%CONFIG_CMD% --cursor-bin "%REVIEW_TASKS_CURSOR_BIN%""
+set "CONFIG_CMD=%REVIEW_TASKS_CMD% local-service config --host "%SERVICE_HOST%" --port %SERVICE_PORT% --users-file "%USERS_FILE%""
 if defined REVIEW_TASKS_OPENCODE_BIN set "CONFIG_CMD=%CONFIG_CMD% --opencode-bin "%REVIEW_TASKS_OPENCODE_BIN%""
 if defined GITLAB_INSTANCE_ARGS set "CONFIG_CMD=%CONFIG_CMD%%GITLAB_INSTANCE_ARGS%"
 %CONFIG_CMD%
@@ -278,7 +242,7 @@ if not "!ENTERED_BIN!"=="" (
 ) else (
   set "!ENV_VAR!="
   set "!OUT_VAR!="
-  echo   ^(пропущено - ревью через эту IDE не запустится^)
+  echo   ^(пропущено - ревью через OpenCode не запустится^)
 )
 echo.
 exit /b 0

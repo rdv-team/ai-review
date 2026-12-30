@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
+
 from pydantic import model_validator
 
 from review_tasks.sgr_schema.enums import FocusArea
@@ -65,6 +69,76 @@ class ReviewStage2Result(SgrBaseModel):
     missing_context: list[str]
 
 
+_TRUNCATION = re.compile(
+    r"\[opencode:(?:memory_read|stage1_list_candidates:([1-9][0-9]*)-([1-9][0-9]*|\*))\]"
+)
+
+
+@dataclass(frozen=True)
+class ReviewCoverage:
+    reasons: list[str]
+    # Индекс в missing_context и включительные позиции в исходном списке Stage 1.
+    candidate_ranges: list[tuple[int, int, int | None]]
+    memory_truncated: bool
+
+    def warning(self, *, has_findings: bool) -> str:
+        messages = []
+        if self.candidate_ranges:
+            messages.append("Часть кандидатов не проверена." if has_findings else "Ни один кандидат не проверен.")
+        if self.memory_truncated:
+            messages.append("Память эксперта получена не полностью.")
+        return "Охват ревью ограничен. " + " ".join(messages) if messages else ""
+
+
+def parse_missing_context(items: Iterable[str]) -> ReviewCoverage:
+    reasons = []
+    ranges = []
+    memory_truncated = False
+    for index, item in enumerate(items):
+        if not item.startswith("[opencode:"):
+            reasons.append(item)
+            continue
+        match = _TRUNCATION.match(item)
+        if not match:
+            raise ValueError(f"missing_context[{index}]: неверная метка усечения ответа")
+        reason = item[match.end():].strip()
+        if not reason:
+            raise ValueError(f"missing_context[{index}]: укажите причину ограничения после метки")
+        start, end = match.groups()
+        if start is None:
+            memory_truncated = True
+        else:
+            ranges.append((index, int(start), None if end == "*" else int(end)))
+        reasons.append(reason)
+    return ReviewCoverage(reasons, ranges, memory_truncated)
+
+
+def validate_candidate_coverage(
+    candidates: list[RiskCandidate], seen: Collection[str], coverage: ReviewCoverage,
+) -> None:
+    unavailable: set[int] = set()
+    for index, start, end in coverage.candidate_ranges:
+        last = len(candidates) if end is None else end
+        if not start <= last <= len(candidates):
+            raise ValueError(
+                f"missing_context[{index}]: недопустимый диапазон позиций при числе кандидатов {len(candidates)}"
+            )
+        for position in range(start, last + 1):
+            if position in unavailable:
+                raise ValueError(f"missing_context[{index}]: диапазоны пересекаются на позиции {position}")
+            name = candidates[position - 1].name
+            if name in seen:
+                raise ValueError(f"missing_context[{index}]: для `{name}` на позиции {position} уже записан finding")
+            unavailable.add(position)
+
+    for position, candidate in enumerate(candidates, 1):
+        if position not in unavailable and candidate.name not in seen:
+            raise ValueError(
+                f"candidate `{candidate.name}` не имеет finding. Добавьте только решение по этому кандидату "
+                "и повторите валидацию. Не пересоздавайте YAML целиком."
+            )
+
+
 class ReviewResponse(SgrBaseModel):
     """Совместимая производная проекция, записываемая только renderer-ом."""
 
@@ -92,9 +166,7 @@ class ReviewResponse(SgrBaseModel):
                     f"findings[{index}].file `{finding.file}` не совпадает с candidate "
                     f"`{finding.name}` (ожидалось `{candidate.file}`)"
                 )
-        for name in candidates:
-            if name not in seen:
-                raise ValueError(f"для candidate `{name}` отсутствует finding")
+        validate_candidate_coverage(self.risk_candidates.items, seen, parse_missing_context(self.missing_context))
         return self
 
 
@@ -106,10 +178,13 @@ def _normalized_path(value: str) -> str:
 
 
 __all__ = [
+    "ReviewCoverage",
     "ReviewResponse",
     "ReviewStage1Result",
     "ReviewStage2Result",
     "RiskCandidate",
     "RiskCandidates",
     "StandardHints",
+    "parse_missing_context",
+    "validate_candidate_coverage",
 ]

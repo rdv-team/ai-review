@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .contracts import ApiError
-from .logging_setup import log_config_reload
 from .service_config import (
     ConfigSource,
     EffectiveServiceConfig,
@@ -20,10 +20,7 @@ if TYPE_CHECKING:
     from .service import LocalReviewService
 
 _HOT_FIELDS = (
-    "codex_bin",
-    "cursor_bin",
     "opencode_bin",
-    "cursor_model",
     "max_concurrent_reviews",
     "drain_timeout_sec",
     "auto_reload",
@@ -31,19 +28,15 @@ _HOT_FIELDS = (
     "gitlab_instances",
 )
 
-_RESTART_FIELDS = ("host", "port", "token", "log_file", "opencode_cli_version")
+_RESTART_FIELDS = ("host", "port", "users_file")
 
 
 _FILE_JSON_KEYS: tuple[tuple[str, str], ...] = (
     ("host", "host"),
     ("port", "port"),
-    ("token", "token"),
-    ("codexBin", "codex_bin"),
-    ("cursorBin", "cursor_bin"),
+    ("usersFile", "users_file"),
     ("opencodeBin", "opencode_bin"),
     ("opencodeCliVersion", "opencode_cli_version"),
-    ("cursorModel", "cursor_model"),
-    ("logFile", "log_file"),
     ("maxConcurrentReviews", "max_concurrent_reviews"),
     ("drainTimeoutSec", "drain_timeout_sec"),
     ("autoReload", "auto_reload"),
@@ -64,17 +57,15 @@ def reload_operational_config(service: LocalReviewService, *, trigger: str) -> d
     new_file = load_service_config(config_path)
     file_changes = _collect_file_json_changes(previous_file, new_file)
 
-    clear_service_managed_env_for_resolve()
+    removed_env = clear_service_managed_env_for_resolve()
     try:
         effective = resolve_effective_service_config(cli=service.cli_overrides)
-    except ApiError as exc:
-        raise exc
+    except (OSError, ValueError):
+        os.environ.update(removed_env)
+        raise
 
-    changes = _collect_config_changes(previous, effective)
     not_applied = _collect_not_applied_file_changes(previous_file, new_file, previous, effective)
-    notices = _restart_required_notices(
-        previous, effective, active_opencode_cli_version=service.active_opencode_cli_version,
-    )
+    notices = _restart_required_notices(previous, effective)
     apply_effective_config_env(effective)
     service._last_file_config = dict(new_file)
 
@@ -99,14 +90,6 @@ def reload_operational_config(service: LocalReviewService, *, trigger: str) -> d
         }
         for field in _HOT_FIELDS
     }
-    _log_config_reload_event(
-        trigger=trigger,
-        changes=changes,
-        file_changes=file_changes,
-        not_applied=not_applied,
-        notices=notices,
-    )
-
     return {
         "ok": True,
         "trigger": trigger,
@@ -120,12 +103,10 @@ def reload_operational_config(service: LocalReviewService, *, trigger: str) -> d
 def _restart_required_notices(
     previous: EffectiveServiceConfig,
     effective: EffectiveServiceConfig,
-    *,
-    active_opencode_cli_version: str,
 ) -> list[str]:
     notices: list[str] = []
     for field in _RESTART_FIELDS:
-        old_value = active_opencode_cli_version if field == "opencode_cli_version" else getattr(previous, field)
+        old_value = getattr(previous, field)
         new_value = getattr(effective, field)
         source = effective.field_sources[field]
         if source == ConfigSource.CLI:
@@ -135,26 +116,7 @@ def _restart_required_notices(
     return notices
 
 
-_CONFIG_TRACKED_FIELDS = _HOT_FIELDS + _RESTART_FIELDS
-
-
-def _format_config_value(field: str, value: Any) -> str:
-    if field == "token":
-        return "***" if value else "(not set)"
-    if value is None:
-        return "(not set)"
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if field == "gitlab_instances":
-        return str([item.to_json() for item in value])
-    return str(value)
-
-
 def _format_json_config_value(json_key: str, value: Any) -> str:
-    if json_key == "token":
-        return "***" if value else "(not set)"
     if value is None:
         return "(not set)"
     if isinstance(value, bool):
@@ -202,47 +164,7 @@ def _collect_not_applied_file_changes(
     return notes
 
 
-def _collect_config_changes(
-    previous: EffectiveServiceConfig,
-    effective: EffectiveServiceConfig,
-) -> list[str]:
-    changes: list[str] = []
-    for field in _CONFIG_TRACKED_FIELDS:
-        old_value = getattr(previous, field)
-        new_value = getattr(effective, field)
-        if old_value == new_value:
-            continue
-        changes.append(
-            f"{field}={_format_config_value(field, old_value)}->{_format_config_value(field, new_value)}",
-        )
-    return changes
-
-
-def _log_config_reload_event(
-    *,
-    trigger: str,
-    changes: list[str],
-    file_changes: list[str],
-    not_applied: list[str],
-    notices: list[str],
-) -> None:
-    parts = [f"trigger={trigger}"]
-    if changes:
-        parts.append(f"changes={'; '.join(changes)}")
-    if file_changes:
-        parts.append(f"file_changes={'; '.join(file_changes)}")
-    if not_applied:
-        parts.append(f"not_applied={'; '.join(not_applied)}")
-    if notices:
-        parts.append(f"notices={'; '.join(notices)}")
-    if len(parts) == 1:
-        parts.append("unchanged")
-    log_config_reload(" ".join(parts))
-
-
 def _format_applied_value(field: str, value: Any) -> Any:
-    if field == "token" and value:
-        return "***"
     if isinstance(value, Path):
         return str(value)
     if field == "gitlab_instances":

@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "RDV AIR — AI Review",
-  "version": "2.0.0",
-  "minimum_chrome_version": "102",
-  "description": "RDV AIR — AI Review: запуск локального ревью из Jira.",
+  "version": "3.1.8",
+  "minimum_chrome_version": "114",
+  "description": "RDV AIR — AI Review: запуск ревью из Jira.",
   "icons": {
     "16": "icons/review-default-16.png",
     "32": "icons/review-default-32.png",
@@ -17,14 +17,17 @@
       "48": "icons/review-default-48.png",
       "128": "icons/review-default-128.png"
     },
-    "default_popup": "popup.html",
     "default_title": "RDV AIR"
   },
-  "permissions": ["activeTab", "alarms", "storage", "tabs"],
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "permissions": ["activeTab", "alarms", "sidePanel", "storage", "tabs"],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js"
   },

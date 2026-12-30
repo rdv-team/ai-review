@@ -12,6 +12,14 @@ from ..infrastructure.git import ToolError, run_git
 from ..infrastructure.text_files import write_text_lf
 
 
+class QueryError(ToolError):
+    """Ошибка запроса с безопасным сообщением для удалённого клиента."""
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message or message
+
+
 class RepositorySource(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -82,7 +90,8 @@ def select_sources(task_dir: Path, repository: str | None = None) -> list[Reposi
     selected = sources if repository is None else [item for item in sources if item.id == repository]
     if not selected:
         available = "; ".join(source_label(item, sources) for item in sources)
-        raise ToolError(f"Неизвестный ID репозитория: {repository}. Доступны: {available}")
+        raise QueryError(f"Неизвестный ID в repository: {repository}. Доступны: {available}",
+                         public_message="Неизвестный ID в repository. Доступны: " + ", ".join(item.id for item in sources))
     return selected
 
 
@@ -98,7 +107,7 @@ def select_source(task_dir: Path, repository: str | None = None) -> RepositorySo
     sources = select_sources(task_dir, repository)
     if len(sources) != 1:
         available = "; ".join(source_label(item, sources) for item in sources)
-        raise ToolError(f"Укажите --repository <ID>. Доступны: {available}")
+        raise ToolError(f"Укажите ID в repository. Доступны: {available}")
     validate_source(sources[0])
     return sources[0]
 
@@ -110,7 +119,8 @@ def normalize_path(value: str, *, pattern: bool = False) -> str:
     if pattern and components.startswith(":(") and ")" in components:
         components = components.split(")", 1)[1]
     if "\0" in normalized or ".." in components.split("/"):
-        raise ToolError("Путь не должен содержать NUL или компонент '..'.")
+        argument = "file_pattern" if pattern else "file_path"
+        raise QueryError(f"{argument} не должен содержать NUL или компонент '..'.")
     if not pattern and (not normalized.strip() or normalized.startswith("/") or PureWindowsPath(normalized).drive):
-        raise ToolError("Укажите относительный file-path внутри дерева TARGET.")
+        raise QueryError("Укажите в file_path относительный путь внутри дерева TARGET.")
     return normalized

@@ -4,8 +4,6 @@
 
   const INVALID_PREFIX_MESSAGE =
     "Не указан корректный префикс проекта. Откройте редактор со страницы поддерживаемой задачи Jira вида /browse/ABC-123.";
-  const SERVICE_ERROR_MESSAGE =
-    "Локальный сервис недоступен. Проверьте настройки port/token в popup и повторите попытку.";
 
   const state = { projectKey: "", api: null };
   const $ = (id) => document.getElementById(id);
@@ -16,7 +14,6 @@
       reviewsRoot: $("reviewsRoot"),
       branch: $("branch"),
       remote: $("remote"),
-      ide: $("ide"),
       opencodeModel: $("opencodeModel"),
       useMcp: $("useMcp"),
       timeoutSec: $("timeoutSec")
@@ -33,11 +30,6 @@
         formFields[key].value = String(normalized[key]);
       }
     }
-    updateModelVisibility();
-  }
-
-  function updateModelVisibility() {
-    $("opencodeModelField").hidden = $("ide").value !== "opencode";
   }
 
   function showMessage(kind, text) {
@@ -60,13 +52,8 @@
   }
 
   function setPending(pending) {
-    $("saveConfig").disabled = pending;
+    $("saveConfig").disabled = pending || $("configForm").hidden;
     $("retryLoad").disabled = pending;
-  }
-
-  async function getSettings() {
-    const stored = await chrome.storage.local.get({ servicePort: 8765, serviceToken: "" });
-    return { port: stored.servicePort, token: stored.serviceToken };
   }
 
   async function loadPrefixConfig(apiClient, projectKey) {
@@ -74,7 +61,7 @@
       const response = await apiClient.getPrefixConfig(projectKey);
       return { config: response.config, isNew: false };
     } catch (error) {
-      if (error.status === 404) {
+      if (root.RdvLocalReviewApi.isConfigMissing(error)) {
         return { config: root.RdvPrefixConfig.DEFAULT_CONFIG, isNew: true };
       }
       throw error;
@@ -86,15 +73,28 @@
     if (!validation.valid) {
       return { saved: false, missing: validation.missing };
     }
-    const response = await apiClient.savePrefixConfig(projectKey, config);
-    return { saved: true, config: response.config || config };
+    const request = { ...config, ide: "opencode" };
+    const response = await apiClient.savePrefixConfig(projectKey, request);
+    return { saved: true, config: response.config || request };
   }
 
   async function loadConfig() {
+    $("configForm").hidden = true;
     setPending(true);
     $("retryLoad").hidden = true;
     showMessage("loading", `Загрузка конфигурации проекта ${state.projectKey}…`);
     try {
+      const api = root.RdvLocalReviewApi;
+      if (!state.api) {
+        const storage = chrome.storage.local;
+        const settings = await api.getServiceSettings(storage, api.pageConnection(window.location));
+        state.api = new api.LocalReviewApi(settings, storage);
+      }
+      const access = await state.api.checkConnection();
+      if (!access.canEditProjectConfig) {
+        showMessage("info", `Проект ${state.projectKey} настраивает администратор сервиса.`);
+        return;
+      }
       const result = await loadPrefixConfig(state.api, state.projectKey);
       fillForm(result.config);
       $("configForm").hidden = false;
@@ -105,9 +105,8 @@
           : "Сохранённая конфигурация загружена."
       );
     } catch (error) {
-      $("configForm").hidden = false;
       $("retryLoad").hidden = false;
-      showMessage("error", `${SERVICE_ERROR_MESSAGE} ${error.message || ""}`.trim());
+      showMessage("error", error.message);
     } finally {
       setPending(false);
     }
@@ -122,6 +121,7 @@
     if (event && typeof event.preventDefault === "function") {
       event.preventDefault();
     }
+    if ($("configForm").hidden || $("saveConfig").disabled) return false;
     const config = root.RdvPrefixConfig.configFromFields(fields());
     const validation = validateConfig(config, root.RdvLocalReviewApi.requiredConfigFields);
     if (!validation.valid) {
@@ -145,8 +145,13 @@
       setDirty(false);
       return true;
     } catch (error) {
-      showMessage("error", `${SERVICE_ERROR_MESSAGE} ${error.message || ""}`.trim());
-      showSaveStatus("error", "Не удалось сохранить. Повторите попытку.");
+      showMessage("error", error.message);
+      if (["project_config_read_only", "stale_connection"].includes(error.code) ||
+          root.RdvLocalReviewApi.accessLost(error)) {
+        $("configForm").hidden = true;
+      } else {
+        showSaveStatus("error", "Не удалось сохранить. Повторите попытку.");
+      }
       return false;
     } finally {
       setPending(false);
@@ -161,7 +166,7 @@
     }
     $("projectKey").textContent = state.projectKey;
     setDirty(false);
-    state.api = new root.RdvLocalReviewApi.LocalReviewApi(await getSettings());
+    state.api = null;
     $("configForm").addEventListener("submit", saveConfig);
     const markDirty = () => {
       setDirty(true);
@@ -169,8 +174,13 @@
     };
     $("configForm").addEventListener("input", markDirty);
     $("configForm").addEventListener("change", markDirty);
-    $("ide").addEventListener("change", updateModelVisibility);
     $("retryLoad").addEventListener("click", loadConfig);
+    chrome.storage.onChanged?.addListener((changes, area) => {
+      if (area !== "local" || !["serviceUrl", "servicePort", "serviceToken", "serviceConnectionId"]
+        .some(key => changes[key] && changes[key].oldValue !== changes[key].newValue)) return;
+      $("configForm").hidden = true;
+      showMessage("info", "Подключение изменилось. Откройте редактор заново из расширения.");
+    });
     await loadConfig();
   }
 
@@ -181,7 +191,6 @@
   if (typeof module !== "undefined") {
     module.exports = {
       INVALID_PREFIX_MESSAGE,
-      SERVICE_ERROR_MESSAGE,
       fillForm,
       init,
       loadConfig,
@@ -190,7 +199,6 @@
       saveConfig,
       setDirty,
       showSaveStatus,
-      updateModelVisibility,
       validateConfig
     };
   }

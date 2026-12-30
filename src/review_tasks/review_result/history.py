@@ -1,6 +1,7 @@
 """Compact, immutable report versions stored inside the task capsule."""
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import uuid
@@ -9,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .memory import ReportStateError, _empty_entry, read_existing_report_state
+from .report_state import ReportStateError, empty_entry, read_existing_report_state
 from .report_view import build_report_snapshot
 from .review_yaml import expand_review_result_inputs
 
@@ -91,6 +92,32 @@ def _within(path: Path, root: Path) -> Path:
     return path
 
 
+def _read_launch(task_dir: Path) -> dict[str, Any]:
+    path = task_dir / "_review_info" / "review_launch.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def report_job_id(task_dir: Path) -> str | None:
+    job_id = _read_launch(task_dir).get("jobId")
+    return job_id if isinstance(job_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", job_id) else None
+
+
+def report_launch(task_dir: Path) -> dict[str, dict[str, str]]:
+    """Only the selected capsule can identify the creator of this report."""
+    data = _read_launch(task_dir)
+    try:
+        name, started = data["name"], data["startedAt"]
+        if not isinstance(name, str) or not name.strip() or datetime.fromisoformat(started).tzinfo is None:
+            return {}
+    except (ValueError, KeyError, TypeError):
+        return {}
+    return {"launch": {"name": name, "startedAt": started}}
+
+
 def archive_report(task_dir: Path, report_name: str) -> str | None:
     """Publish a complete copy before the caller replaces the locked capsule."""
     task_dir = task_dir.resolve()
@@ -101,7 +128,8 @@ def archive_report(task_dir: Path, report_name: str) -> str | None:
         return None
     info = task_dir / "_review_info"
     paths = reports + (expand_review_result_inputs([info]) if info.is_dir() else [])
-    paths += [info / name for name in ("report-state.json", "review_source_links.json", "meta.txt", "commit_selection.json")
+    paths += [info / name for name in ("report-state.json", "review_source_links.json", "meta.txt", "commit_selection.json",
+                                        "review_launch.json")
               if (info / name).exists()]
     root = _history_root(task_dir)
     _within(root, root)
@@ -166,7 +194,7 @@ def read_report_version(task_dir: Path, task: str, version_id: str) -> dict[str,
     payload: dict[str, Any] = {
         "ok": True, "issueKey": task, "versionId": version_id, "archivedAt": archived_at,
         "readOnly": True, "reportPath": str(report), "content": report.read_text(encoding="utf-8"),
-        "view": None, "reportState": None,
+        "view": None, "reportState": None, **report_launch(version_dir),
     }
     try:
         snapshot = build_report_snapshot(version_dir, task)
@@ -175,8 +203,8 @@ def read_report_version(task_dir: Path, task: str, version_id: str) -> dict[str,
         payload["view"] = {**snapshot.view, "reportId": report_id}
         payload["reportState"] = {
             "ok": True, "reportId": report_id,
-            "findings": {item["id"]: (state["findings"].get(item["id"], _empty_entry())
-                                      if state else _empty_entry()) for item in snapshot.view["published"]},
+            "findings": {item["id"]: (state["findings"].get(item["id"], empty_entry())
+                                      if state else empty_entry()) for item in snapshot.view["published"]},
         }
     except Exception as exc:
         payload["viewError"] = {"code": getattr(exc, "code", "report_state_unavailable"), "message": str(exc)}

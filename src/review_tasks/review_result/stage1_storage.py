@@ -13,12 +13,17 @@ import yaml
 from pydantic import ValidationError
 
 from review_tasks.sgr_schema import ReviewStage1Result, ReviewYamlError, translate_validation_error
+from .operation_errors import CandidateLineRangeError, ReviewResultCorrupted
 
 
 STAGE1_NAME = "review_result_stage1.yaml"
 STAGE2_NAME = "review_result_stage2.yaml"
 LINE_MAP_NAME = "review_lines.json"
 _CANDIDATE_RE = re.compile(r"^candidate-([1-9][0-9]*)$")
+
+
+def _empty_stage1() -> ReviewStage1Result:
+    return ReviewStage1Result.model_validate({"risk_candidates": {"items": []}})
 
 
 def normalize_area(value: str) -> str:
@@ -45,7 +50,7 @@ def normalize_observation(value: str) -> str:
 def normalize_bsp_module(value: str) -> str:
     normalized = value.strip()
     if not normalized or not normalized.isidentifier():
-        raise _error("`--module` должен содержать конкретное имя общего модуля БСП без пути или имени метода.")
+        raise _error("`module` должен содержать конкретное имя общего модуля БСП без пути или имени метода.")
     return normalized
 
 
@@ -121,15 +126,21 @@ def load_stage1(*, cwd: Path | None = None, required: bool = True) -> ReviewStag
     if not path.is_file():
         if required:
             raise _error(f"Не найден обязательный Stage 1 результат: {path}")
-        return ReviewStage1Result.model_validate({"risk_candidates": {"items": []}})
-    text = path.read_text(encoding="utf-8")
+        return _empty_stage1()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeError as exc:
+        raise ReviewResultCorrupted(f"{path}: Stage 1 должен быть в UTF-8.") from exc
     if "```" in text:
-        raise _error(f"{path}: Stage 1 должен быть bare YAML без Markdown-обёртки.")
+        raise ReviewResultCorrupted(f"{path}: Stage 1 должен быть bare YAML без Markdown-обёртки.")
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise _error(f"{path}: YAML не разбирается: {exc}") from exc
-    return parse_stage1_mapping(raw, source=str(path), cwd=cwd)
+        raise ReviewResultCorrupted(f"{path}: YAML не разбирается: {exc}") from exc
+    try:
+        return parse_stage1_mapping(raw, source=str(path), cwd=cwd)
+    except ReviewYamlError as exc:
+        raise ReviewResultCorrupted(str(exc)) from exc
 
 
 def stage1_mapping(parsed: ReviewStage1Result) -> dict[str, Any]:
@@ -160,6 +171,13 @@ def save_stage1(parsed: ReviewStage1Result, *, cwd: Path | None = None) -> None:
     if not path.parent.is_dir():
         raise _error(f"Не найден каталог _review_info: {path.parent}")
     _write_atomic(path, stage1_mapping(parsed))
+
+
+def initialize_stage1(task_dir: Path) -> None:
+    """Create the initial result under the caller's task lock."""
+    path = stage1_path(task_dir)
+    if not path.exists() and not path.is_symlink():
+        save_stage1(_empty_stage1(), cwd=task_dir)
 
 
 def _candidate_key(candidate: Any) -> tuple[str, str, int, int, str]:
@@ -200,7 +218,7 @@ def add_candidate(*, area: str, file: str, start_line: int, end_line: int, obser
     if allowed is None:
         raise _error(f"Файл `{file}` отсутствует в review_lines.json.")
     if start_line < allowed[0] or end_line > allowed[1]:
-        raise _error(f"Строки {start_line}-{end_line} файла `{file}` вне допустимого диапазона {allowed[0]}-{allowed[1]}.")
+        raise CandidateLineRangeError(file, start_line, end_line, *allowed)
     parsed = load_stage1(cwd=cwd, required=False)
     maximum = _validate_names(parsed)
     requested = (normalize_area(area), normalized_file, start_line, end_line, normalize_observation(observation))
@@ -220,7 +238,7 @@ def add_candidate(*, area: str, file: str, start_line: int, end_line: int, obser
 
 def remove_candidate(name: str, *, cwd: Path | None = None) -> bool:
     if _CANDIDATE_RE.fullmatch(name) is None:
-        raise _error("`--candidate` должен иметь формат candidate-N.")
+        raise _error("`candidate` должен иметь формат candidate-N.")
     if (review_info_from_cwd(cwd) / STAGE2_NAME).exists():
         raise _error("Stage 2 уже существует: сохраните candidate и добавьте/обновите его finding с self_check.decision: drop.")
     parsed = load_stage1(cwd=cwd)
@@ -236,17 +254,15 @@ def remove_candidate(name: str, *, cwd: Path | None = None) -> bool:
     return True
 
 
-def list_candidates(*, cwd: Path | None = None) -> str:
+def list_candidates(*, cwd: Path | None = None) -> list[dict[str, Any]]:
     parsed = load_stage1(cwd=cwd)
-    return yaml.safe_dump(
-        [item.model_dump(mode="python") for item in parsed.risk_candidates.items],
-        allow_unicode=True, sort_keys=False, default_flow_style=False, width=1000,
-    ).replace("\r\n", "\n")
+    _validate_names(parsed)
+    return [item.model_dump(mode="json") for item in parsed.risk_candidates.items]
 
 
 def _find_candidate(parsed: ReviewStage1Result, name: str) -> int:
     if _CANDIDATE_RE.fullmatch(name) is None:
-        raise _error("`--candidate` должен иметь формат candidate-N.")
+        raise _error("`candidate` должен иметь формат candidate-N.")
     for index, candidate in enumerate(parsed.risk_candidates.items):
         if candidate.name == name:
             return index

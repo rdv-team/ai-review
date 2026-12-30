@@ -41,11 +41,6 @@
     });
   }
 
-  async function getSettings() {
-    const stored = await chrome.storage.local.get({ servicePort: 8765, serviceToken: "" });
-    return { port: stored.servicePort, token: stored.serviceToken };
-  }
-
   const pageUtils = root.RdvArtifactPageUtils;
 
   function jobIdFromLocation(locationRef) {
@@ -77,8 +72,9 @@
       "reasoning",
       pageUtils.resolveArtifactLabel({ issueKeyFromUrl, issueKeyFromApi: "", jobId }),
     );
-    const api = new root.RdvLocalReviewApi.LocalReviewApi(await getSettings());
     try {
+      const { LocalReviewApi, pageConnection } = root.RdvLocalReviewApi;
+      const { api } = await LocalReviewApi.connect(chrome.storage.local, pageConnection(window.location));
       const reasoning = await api.getReasoning(jobId);
       const yamlSource = reasoning.content || "";
       pageUtils.applyArtifactPageTitle(

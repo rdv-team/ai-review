@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+from codecs import BOM_UTF8
 from pathlib import Path
 
 from ..integrations.opencode import format_log_event, session_model
-
+from .opencode_usage import SessionModel
 
 READABLE_LOG_FILENAME = "opencode.agent.log"
 
@@ -19,7 +20,7 @@ class OpenCodeReadableLog:
         self._pending = [b"", b""]
         self._initialized = False
         self._executable = executable
-        self._model_pending = True
+        self.session_model: SessionModel | None = None
 
     def update(self, final: bool = False) -> None:
         """Append newly completed records; I/O failures never fail a review."""
@@ -39,7 +40,10 @@ class OpenCodeReadableLog:
                         offsets[index] = stream.tell()
                 except FileNotFoundError:
                     chunk = b""
-                lines = (pending[index] + chunk).split(b"\n")
+                data = pending[index] + chunk
+                if len(data) == offsets[index]:  # At byte zero, even if a BOM spans two polls.
+                    data = data.removeprefix(BOM_UTF8)
+                lines = data.split(b"\n")
                 pending[index] = lines.pop()
                 if final and pending[index]:
                     lines.append(pending[index])
@@ -74,7 +78,7 @@ class OpenCodeReadableLog:
             return "[Неполная или повреждённая строка UTF-8.]"
         try:
             event = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             if is_stderr and not text.lstrip().startswith(("{", "[")):
                 return f"Ошибка: {text}"
             return "[Неполная или повреждённая строка JSONL.]"
@@ -83,7 +87,9 @@ class OpenCodeReadableLog:
         block = format_log_event(event)
         if not block and is_stderr:
             block = "Ошибка:\n" + json.dumps(event, ensure_ascii=False, indent=2)
-        if self._model_pending and self._executable and event.get("sessionID"):
-            self._model_pending = False
-            block = f"Фактическая модель: {session_model(self._executable, event['sessionID'])}\n\n{block}"
+        session_id = event.get("sessionID")
+        if self.session_model is None and self._executable and isinstance(session_id, str) and session_id:
+            model = session_model(self._executable, session_id)
+            self.session_model = SessionModel(session_id, model)
+            block = f"Фактическая модель: {model}\n\n{block}"
         return block

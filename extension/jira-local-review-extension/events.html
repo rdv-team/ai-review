@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Журнал событий сервиса · RDV AIR</title>
+    <link rel="stylesheet" href="agent-log.css">
+  </head>
+  <body>
+    <header>
+      <img src="icons/rdv-swift.svg" alt="" width="44" height="40">
+      <strong>RDV <em>AIR</em></strong>
+      <h1>Журнал событий сервиса</h1>
+      <select id="archive" aria-label="Файл журнала" disabled></select>
+      <button id="refresh" type="button" disabled>Обновить</button>
+      <button id="download" type="button" disabled>Скачать</button>
+    </header>
+    <main>
+      <p id="message" role="status">Загружаем журнал…</p>
+      <pre id="content" tabindex="0" aria-label="Журнал событий сервиса" hidden></pre>
+    </main>
+    <script src="api.js"></script>
+    <script src="events.js"></script>
+  </body>
+</html>

@@ -1,0 +1,20 @@
+body { font-size: 16px; }
+main { display: block; overflow: auto; }
+table { width: 100%; border-spacing: 0; }
+th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid #e1eaf1; }
+th { position: sticky; top: 0; padding: 0; background: #eaf3fa; color: #174f77; }
+th button { width: 100%; padding: 12px 14px; text-align: inherit; color: inherit; background: transparent; border-radius: 0; }
+th button:focus-visible { outline-offset: -2px; }
+th[aria-sort], th button:hover:enabled { background: #d7ecf6; color: #013f53; }
+th, td:first-child, td:nth-child(5) { white-space: nowrap; }
+td:nth-child(3), td:nth-child(4), td:nth-child(6) { overflow-wrap: break-word; max-width: 24em; }
+th:nth-child(2), td:nth-child(2), th:nth-child(n+7), td:nth-child(n+7) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tbody tr:hover { background: #edfbff; }
+a { color: #16638d; text-underline-offset: 3px; }
+a:hover { color: #013f53; }
+@media (max-width: 1400px) {
+  td, th button { padding-inline: 8px; }
+}
+@media (max-width: 1150px) {
+  td:nth-child(6) { overflow-wrap: anywhere; min-width: 6em; }
+}

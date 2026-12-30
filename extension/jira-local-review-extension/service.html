@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Подключение к сервису · RDV AIR</title>
+    <link rel="stylesheet" href="config.css">
+  </head>
+  <body>
+    <main class="config-page service-page">
+      <header class="page-header">
+        <div class="eyebrow">RDV AIR</div>
+        <h1>Подключение к сервису</h1>
+      </header>
+
+      <section id="serviceSettingsMessage" class="message loading" role="status" aria-live="polite">
+        Загружаем настройки…
+      </section>
+
+      <form id="serviceForm" class="config-form" hidden novalidate>
+        <label class="field">
+          <span>Адрес сервиса</span>
+          <input id="serviceUrl" type="url" required autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8765">
+          <small>Локальный адрес по умолчанию — http://127.0.0.1:8765. Для удалённого ревью укажите адрес от администратора, например https://review.example.com/ai-review. Не добавляйте /health.</small>
+        </label>
+        <div class="field">
+          <label for="serviceToken"><span>Персональный токен</span></label>
+          <input id="serviceToken" type="password" autocomplete="off" spellcheck="false">
+          <small id="savedTokenStatus"></small>
+          <small>Оставьте поле пустым, чтобы сохранить токен для прежнего адреса. При смене адреса введите токен заново.</small>
+        </div>
+        <label class="field">
+          <span>Каталог обсуждений OpenCode · необязательно</span>
+          <input id="discussionDirectory" type="text" autocomplete="off" spellcheck="false" placeholder="C:\RDV-AIR\discussions">
+          <small>Для обсуждения замечаний укажите полный путь к папке на этом компьютере. В OpenCode Desktop заранее подключите MCP этого сервиса.</small>
+        </label>
+        <div class="actions">
+          <button id="saveServiceSettings" type="submit">Сохранить сервис</button>
+        </div>
+      </form>
+    </main>
+    <script src="api.js"></script>
+    <script src="service.js"></script>
+  </body>
+</html>

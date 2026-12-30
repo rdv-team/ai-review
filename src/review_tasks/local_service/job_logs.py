@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -20,10 +22,6 @@ class JobLogSource:
 
 JOB_LOG_SOURCES: tuple[JobLogSource, ...] = (
     JobLogSource("init.stderr", "init.stderr.log", "Лог инициализации"),
-    JobLogSource("codex.stderr", "codex.stderr.log", "Лог Codex"),
-    JobLogSource("codex.final", "codex.final.md", "Финальный ответ Codex"),
-    JobLogSource("cursor.stderr", "cursor.stderr.log", "Ошибки Cursor"),
-    JobLogSource("cursor.stdout", "cursor.stdout.log", "Вывод Cursor"),
     JobLogSource("opencode.stderr", "opencode.stderr.log", "Ошибки OpenCode"),
     JobLogSource("opencode.stdout", "opencode.stdout.log", "Вывод OpenCode"),
     JobLogSource("opencode.agent", READABLE_LOG_FILENAME, "Лог агента OpenCode"),
@@ -44,6 +42,25 @@ def job_log_path(run_dir: Path, log_ref: str) -> Path | None:
     if path.parent != resolved_run_dir:
         return None
     return path
+
+
+def readable_agent_log(run_dir: str | None, *, check_only: bool = False) -> str | None:
+    """Return None if unavailable. Status checks open the same file without reading its contents."""
+    if not isinstance(run_dir, str) or not run_dir.strip():
+        return None
+    try:
+        path = job_log_path(Path(run_dir), "opencode.agent")
+        if path is None or path.name != READABLE_LOG_FILENAME:
+            return None
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+        with path.open(encoding="utf-8", newline="") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                return None
+            return "" if check_only else stream.read()
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def build_log_diagnostics(run_dir: Path, refs: Iterable[str]) -> list[dict[str, Any]]:

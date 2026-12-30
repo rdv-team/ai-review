@@ -46,12 +46,11 @@ import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
-from io import TextIOWrapper
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .adapters import IDE_CHOICES, IdeAdapterError, get_adapter
+from .adapters import IdeAdapterError, OpenCodeAdapter
 from .review_init.comparison import ComparisonSource, ComparisonSummary, task_lock, write_comparison
 from .review_init.task_scope import (
     BLAME_HEADER_RE, HUNK_HEADER_RE, BlameLine, DiffHunk, DiffLine, NetOldEntry, NetOldLineState, PromptLine,
@@ -75,7 +74,6 @@ from .integrations.gitlab_links import (
     normalize_source_path,
     resolve_git_remote_project_url,
 )
-from .integrations.mcp_registry import load_mcp_registry
 from .index_json import ObjectIndexes, ObjectMetadata, write_indexes_objects, write_metadata_objects
 from .index_json.build import indexes_from_parsed, iter_parsed_sources, object_metadata_from
 from .index_json.config_xml import GitConfigSource, compute_config_root
@@ -91,17 +89,10 @@ from .review_init.commit_source import (
 from .review_init.agent_skills import SkillProjectionError, project_agent_skills
 from .review_init.prompt_config import ConfigError, EffectiveConfig, ReviewPromptConfig, load_effective_config
 from .review_init.result import InitResultContext, InitResultEnvelope, InitResultEnvelopeV2, InitResultEnvelopeV3, write_init_result
-from .review_result.review_yaml import (
-    ReviewYamlError,
-    expand_review_result_inputs,
-    read_review_yaml_documents,
-    render_review_report,
-    validate_review_yaml_file,
-    read_stage_pair_for_render,
-    write_combined_result,
-)
 from .review_result.history import archive_report, preserve_report_history, restore_report_history
-from .sgr_schema import render_focus_areas_list
+from .review_result.stage1_storage import initialize_stage1
+from .sgr_schema import ReviewYamlError, render_focus_areas_list
+from .task_capsule.naming import report_filename, sanitize_task, task_to_kebab
 from .task_capsule.user_instruction import (
     UserInstructionError,
     validate_user_instruction,
@@ -138,6 +129,7 @@ class InitResultRecorder:
     code: str | None = None
     message: str | None = None
     review_dirs: list[Path] = field(default_factory=list)
+    skipped_dir: Path | None = None
     comparisons: list[ComparisonSummary] = field(default_factory=list)
     commit_selection: dict | None = None
 
@@ -146,12 +138,13 @@ class InitResultRecorder:
             # The requested source was resolved, but the existing capsule was
             # not rebuilt. It must never acquire the newly requested scope.
             self.commit_selection = None
-        if self.outcome == "expected_stop":
+        if self.outcome in {"expected_stop", "failure"}:
             return
         self.outcome = "expected_stop"
         self.code = code
         self.message = message
-        self.review_dirs = [task_dir]
+        self.skipped_dir = task_dir
+        self.record_review_dir(task_dir)
 
     def record_review_dir(self, review_dir: Path) -> None:
         if review_dir not in self.review_dirs:
@@ -177,6 +170,9 @@ class InitResultRecorder:
                 EXIT_NO_PATHS: "Не найдены поддерживаемые изменения для ревью.",
             }.get(exit_code, "Не удалось подготовить каталог ревью.")
         task_dir = self.review_dirs[0] if len(self.review_dirs) == 1 else None
+        if code == "already_done":
+            # A batch may also publish new directories before or after this skip.
+            task_dir = self.skipped_dir
         model = {2: InitResultEnvelopeV2, 3: InitResultEnvelopeV3}.get(schema_version, InitResultEnvelope)
         extra = {"comparisons": self.comparisons} if schema_version >= 2 else {}
         if schema_version == 3:
@@ -192,7 +188,6 @@ class InitResultRecorder:
             ),
         )
 
-TASK_MCP_REGISTRY_RELATIVE = Path(".review-tasks") / "mcp" / "registry.json"
 
 # Распознаём и русские, и английские ключевые слова 1С/BSL.
 METHOD_START_RE = re.compile(
@@ -211,10 +206,6 @@ def has_completed_result_status(meta_text: str) -> bool:
     return COMPLETED_STATUS_RE.search(meta_text) is not None
 
 
-def sanitize_task(task: str) -> str:
-    return re.sub(r'[\\/:*?"<>|]', "_", task)
-
-
 def validate_review_dir_name(name: str) -> str | None:
     if not name or name != name.strip():
         return "Флаг --review-dir-name требует непустое имя каталога без пробелов по краям."
@@ -225,14 +216,6 @@ def validate_review_dir_name(name: str) -> str | None:
     if re.search(r'[\\/:*?"<>|]', name):
         return "Флаг --review-dir-name должен быть одним сегментом пути без символов \\ / : * ? \" < > |."
     return None
-
-
-def task_to_kebab(task: str) -> str:
-    """TASK → kebab-case нижнего регистра. Пример: PROSV-503 → prosv-503."""
-    s = sanitize_task(task).lower()
-    s = re.sub(r'[^a-z0-9]+', '-', s)
-    s = re.sub(r'-+', '-', s)
-    return s.strip('-') or s
 
 
 def posix(p: str) -> str:
@@ -1666,10 +1649,10 @@ def build_init_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--ide",
-        choices=IDE_CHOICES,
-        default="codex",
+        choices=(OpenCodeAdapter.name,),
+        default=OpenCodeAdapter.name,
         metavar="IDE",
-        help="IDE-адаптер для служебных файлов: cursor, codex или opencode (по умолчанию: codex).",
+        help="Движок ревью: opencode (по умолчанию: opencode).",
     )
     parser.add_argument(
         "--mcp", choices=("off", "required"), default="required",
@@ -1747,118 +1730,6 @@ def parse_args_or_usage(
 
 def parse_init_args(argv: list[str]) -> tuple[argparse.Namespace | None, int | None]:
     return parse_args_or_usage(build_init_parser(), _bind_user_instruction_value(argv))
-
-
-def run_validate_review_yaml(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(
-        prog="review-tasks validate-review-yaml",
-        description="Проверить YAML-результат ревью.",
-        allow_abbrev=False,
-    )
-    parser.add_argument("--input", required=True, metavar="PATH", help="Путь к YAML-файлу результата ревью.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        input_path = Path(args.input)
-        if input_path.name not in {"review_result_stage1.yaml", "review_result_stage2.yaml"}:
-            raise ReviewYamlError("--input должен указывать review_result_stage1.yaml или review_result_stage2.yaml.")
-        result = validate_review_yaml_file(input_path)
-    except (OSError, ReviewYamlError) as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    for warning in result.warnings:
-        print(warning, file=sys.stderr)
-    print("YAML результата ревью корректен")
-    return EXIT_OK
-
-
-def run_render_review_report(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(
-        prog="review-tasks render-review-report",
-        description="Собрать Markdown-отчёт ревью из YAML-результатов.",
-        allow_abbrev=False,
-    )
-    parser.add_argument("--input", action="append", required=True, metavar="PATH", help="YAML-файл или каталог _review_info.")
-    parser.add_argument("--output", required=True, metavar="PATH", help="Путь для Markdown-отчёта.")
-    parser.add_argument("--template", default=None, metavar="PATH", help="Опциональный Markdown-шаблон отчёта.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    input_paths = [Path(item) for item in args.input]
-    output_path = Path(args.output)
-    try:
-        pairs = []
-        documents = []
-        for input_path in input_paths:
-            review_info = input_path if input_path.is_dir() else input_path.parent
-            if not input_path.is_dir() and input_path.name != "review_result_stage2.yaml":
-                raise ReviewYamlError("Для рендера укажите каталог _review_info или review_result_stage2.yaml.")
-            stage1, document = read_stage_pair_for_render(review_info)
-            pairs.append((review_info, stage1, document.parsed))
-            documents.append(document)
-        template_text = read_text_safe(Path(args.template)) if args.template else None
-        task = infer_report_task(output_path)
-        report = render_review_report(documents, task=task, template_text=template_text)
-        write_text_lf(output_path, report)
-        for review_info, stage1, stage2 in pairs:
-            write_combined_result(review_info, stage1, stage2)
-    except (OSError, ReviewYamlError) as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    print(f"Отчёт сформирован: {output_path}")
-    return EXIT_OK
-
-
-def run_mcp_registry_entry(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(
-        prog="review-tasks mcp-registry-entry",
-        description="Вывести одну запись task-local MCP registry по server id.",
-        allow_abbrev=False,
-    )
-    parser.add_argument("--server-id", required=True, metavar="ID", help="Точный id MCP server из текущей задачи.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    server_id = args.server_id
-    if not server_id:
-        print("server_id_required", file=sys.stderr)
-        return EXIT_USAGE
-
-    registry_path = Path.cwd() / TASK_MCP_REGISTRY_RELATIVE
-    if not registry_path.is_file():
-        print("registry_missing", file=sys.stderr)
-        return EXIT_USAGE
-
-    try:
-        entries = load_mcp_registry(registry_path)
-    except IdeAdapterError:
-        print("registry_invalid", file=sys.stderr)
-        return EXIT_USAGE
-
-    entry = next((item for item in entries if item.server_id == server_id), None)
-    if entry is None:
-        print("server_id_not_found", file=sys.stderr)
-        return EXIT_USAGE
-
-    result = {
-        "server_id": entry.server_id,
-        "url": entry.url,
-        "headers": entry.headers,
-        "expectedTools": list(entry.expected_tools),
-    }
-    if entry.connection_id is not None:
-        result["connection_id"] = entry.connection_id
-    print(compact_json(result))
-    return EXIT_OK
-
-
-def infer_report_task(output_path: Path) -> str:
-    stem = output_path.stem
-    prefix = "review-report-"
-    if stem.startswith(prefix) and len(stem) > len(prefix):
-        return stem[len(prefix):]
-    return "TASK"
 
 
 def source_timestamp(target: str) -> str:
@@ -2145,11 +2016,12 @@ def run_for_collected_sources(
                     result_recorder.record_expected_stop("already_done", message, review_dir.resolve())
                 return EXIT_USAGE, None
 
+        for error_code, _ in errors:
+            if error_code not in {EXIT_NO_COMMITS, EXIT_NO_PATHS}:
+                return error_code, None
+
         if not collected:
-            code = next(
-                (error_code for error_code, _ in errors if error_code not in {EXIT_NO_COMMITS, EXIT_NO_PATHS}),
-                EXIT_NO_COMMITS if errors and all(error_code == EXIT_NO_COMMITS for error_code, _ in errors) else EXIT_NO_PATHS,
-            )
+            code = EXIT_NO_COMMITS if errors and all(error_code == EXIT_NO_COMMITS for error_code, _ in errors) else EXIT_NO_PATHS
             if errors:
                 _eprint(errors[0][1], task=task, batch=batch_mode)
             if code != EXIT_NO_PATHS or not comparison_sources:
@@ -2218,6 +2090,17 @@ def run_for_collected_sources(
                 _eprint(str(exc), task=task, batch=batch_mode)
                 return EXIT_USAGE, None
 
+            try:
+                initialize_stage1(review_dir)
+            except (OSError, ReviewYamlError) as exc:
+                message = f"Не удалось инициализировать Stage 1: {exc}"
+                _eprint(message, task=task, batch=batch_mode)
+                if result_recorder is not None:
+                    result_recorder.outcome = "failure"
+                    result_recorder.code = "init_failed"
+                    result_recorder.message = message
+                return EXIT_USAGE, None
+
             # Детерминированный артефакт индексов БД для ревью производительности запросов.
             # Индексы каждого репозитория уже собраны в `collect_source_prompt_data`
             # (там доступны worktree с BSL и реальный target-ref); здесь агрегируем и
@@ -2259,6 +2142,7 @@ def run_for_collected_sources(
                     return history_failure(history_exc)
                 return EXIT_USAGE, None
             copy_platform_database_indexes(review_dir)
+            copy_template_tree(review_dir, "ssl")
             generate_task_agents(review_dir, task=task, kebab_task=kebab_task)
 
             prepared = PreparedReview(
@@ -2274,7 +2158,7 @@ def run_for_collected_sources(
             )
 
         if comparison_sources:
-            summary = write_comparison(task, review_dir, comparison_sources, viewer=config.diff_viewer)
+            summary = write_comparison(task, review_dir, comparison_sources)
             if result_recorder is not None:
                 result_recorder.comparisons.append(summary)
             _eprint(f"Сравнение файлов: {summary.state}. Каталог: {review_dir / '_review_info' / 'changes'}",
@@ -2350,6 +2234,11 @@ def _resolve_init_groups(
     errors: list[str] = []
     for prefix, tasks in grouped_tasks.items():
         saved = _saved_prefix_entry(config, prefix)
+        try:
+            prefix_config.validate_entry_ide(saved)
+        except ValueError as exc:
+            errors.append(f"Для префикса {prefix}: {exc}")
+            continue
         repo_values = (
             prefix_config.split_repository_list(args.repo)
             if args.repo
@@ -2515,10 +2404,10 @@ def _run_task_sources_across_repositories(
                     batch_mode=batch_mode,
                 )
             except (ConfigError, ToolError, ImportError) as exc:
-                _eprint(str(exc), task=task, batch=batch_mode)
+                message = f"Репозиторий {context.root}: {exc}"
+                _eprint(message, task=task, batch=batch_mode)
                 code = EXIT_USAGE
                 item = None
-                message = str(exc)
             if item is not None:
                 collected.append(item)
             else:
@@ -2725,18 +2614,18 @@ def _run_init_group(
 
         if prepared_reviews:
             try:
-                selected_task_dirs = project_agent_skills(
+                project_agent_skills(
                     group.reviews_root,
                     RUNTIME_DIR,
                     task_dirs=tuple(prepared.review_dir for prepared in prepared_reviews),
                     mcp_mode=args.mcp,
                 )
-                adapter = get_adapter(args.ide)
-                adapter.generate_files(
-                    group.reviews_root,
+                OpenCodeAdapter().generate_files(
                     RUNTIME_DIR,
-                    RUNTIME_DIR.parent,
-                    task_dirs=selected_task_dirs,
+                    tasks={
+                        prepared.review_dir: (prepared.task, report_filename(prepared.task))
+                        for prepared in prepared_reviews
+                    },
                     mcp_enabled=args.mcp != "off",
                 )
             except (IdeAdapterError, SkillProjectionError, OSError, UnicodeError) as exc:
@@ -2865,284 +2754,27 @@ def run_prefix_config(argv: list[str]) -> int:
 def _run_local_service(argv: list[str]) -> int:
     from .local_service.http_server import run_local_service
 
-    return run_local_service(argv)
-
-
-def _task_command_parser(command: str, description: str) -> argparse.ArgumentParser:
-    return argparse.ArgumentParser(
-        prog=f"review-tasks {command}",
-        description=description,
-        allow_abbrev=False,
-    )
-
-
-def run_check_ready(argv: list[str]) -> int:
-    from .task_capsule.metadata import TaskMetadataError
-    from .task_capsule.start import TaskStartOutcome, prepare_task_start
-
-    parser = _task_command_parser(
-        "check-ready",
-        "Проверить готовность текущего каталога задачи и автоматически отметить "
-        "repeat_review_skipped для completed metadata в _review_info/meta.txt.",
-    )
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-
-    try:
-        outcome = prepare_task_start(Path.cwd())
-    except TaskMetadataError as exc:
-        _print_task_metadata_error(exc)
-        return EXIT_USAGE
-    if outcome is TaskStartOutcome.READY:
-        print("True")
-        return EXIT_OK
-    if outcome is TaskStartOutcome.REPEAT_REVIEW_SKIPPED:
-        print("False")
-        return EXIT_OK
-
-    diagnostics = {
-        TaskStartOutcome.REVIEW_ROOT: (
-            "Это корневой каталог ревью. Открой выбранный каталог задачи как workspace "
-            "и запусти review-start-task"
-        ),
-        TaskStartOutcome.INCOMPLETE: (
-            "Структура каталога задачи неполная или повреждена: "
-            "отсутствуют обязательные файлы ревью"
-        ),
-        TaskStartOutcome.NOT_PREPARED: "Каталог задачи не подготовлен для ревью",
-    }
-    print("False")
-    print(diagnostics[outcome], file=sys.stderr)
-    return EXIT_USAGE
-
-
-def run_mcp_ready(argv: list[str]) -> int:
-    from .task_capsule.metadata import TaskMetadataError, is_mcp_enabled
-
-    parser = _task_command_parser("mcp-ready", "Проверить, разрешён ли MCP в текущей задаче по metadata.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        enabled = is_mcp_enabled(Path.cwd())
-    except TaskMetadataError as exc:
-        print("False")
-        _print_task_metadata_error(exc)
-        return EXIT_USAGE
-    print(enabled)
-    return EXIT_OK
-
-
-def _print_task_metadata_error(exc: Exception) -> None:
-    from .task_capsule.metadata import (
-        InvalidPromptLayoutError,
-        MetadataNotUtf8Error,
-        MetadataReadError,
-        MetadataWriteError,
-    )
-
-    if isinstance(exc, MetadataNotUtf8Error):
-        message = "_review_info/meta.txt не является корректным UTF-8 text"
-    elif isinstance(exc, MetadataReadError):
-        message = "Не удалось прочитать _review_info/meta.txt"
-    elif isinstance(exc, MetadataWriteError):
-        message = "Не удалось записать _review_info/meta.txt"
-    elif isinstance(exc, InvalidPromptLayoutError):
-        message = (
-            "Структура каталога задачи неполная или повреждена: "
-            "отсутствуют обязательные файлы ревью"
-        )
-    else:
-        raise TypeError(f"Unsupported task metadata error: {type(exc).__name__}")
-    print(message, file=sys.stderr)
-
-
-def run_read_meta_summary(argv: list[str]) -> int:
-    from .task_capsule.metadata import TaskMetadataError, read_meta_summary
-
-    parser = _task_command_parser(
-        "read-meta-summary",
-        "Прочитать compact metadata из _review_info/meta.txt текущего каталога задачи.",
-    )
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        summary = read_meta_summary(Path.cwd())
-    except TaskMetadataError as exc:
-        _print_task_metadata_error(exc)
-        return EXIT_USAGE
-    print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
-    return EXIT_OK
-
-
-def _memory_command_parser(command: str, description: str) -> argparse.ArgumentParser:
-    # Captured Windows streams otherwise use the legacy system encoding.
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, TextIOWrapper):
-            stream.reconfigure(encoding="utf-8", newline="\n")
-
-    parser = _task_command_parser(command, description)
-    parser.add_argument("--task", required=True, metavar="TASK", help="Ключ задачи.")
-    return parser
-
-
-def run_memory_read(argv: list[str]) -> int:
-    from .review_result import MemoryOperationError, read_task_memory
-
-    parser = _memory_command_parser("memory-read", "Вывести всю память правил задачи в JSON.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        text = read_task_memory(args.task)
-    except MemoryOperationError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    sys.stdout.write(text)
-    return EXIT_OK
-
-
-def run_memory_add(argv: list[str]) -> int:
-    from .review_result import MemoryOperationError, add_task_memory
-
-    parser = _memory_command_parser(
-        "memory-add", "Сохранить правило обсуждения или заменить существующее правило без истории.",
-    )
-    parser.add_argument("--input", required=True, type=Path, metavar="JSON",
-                        help="UTF-8 JSON с текстом правила для будущих ревью задачи и необязательным контекстом исходного замечания.")
-    parser.add_argument("--replace", metavar="ID", help="ID заменяемой записи; новая получит другой ID.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        result = add_task_memory(args.task, args.input, replace_id=args.replace)
-    except MemoryOperationError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return EXIT_OK
-
-
-def run_memory_delete(argv: list[str]) -> int:
-    from .review_result import MemoryOperationError, delete_task_memory
-
-    parser = _memory_command_parser("memory-delete", "Удалить одну запись памяти любого источника по ID.")
-    parser.add_argument("--id", required=True, metavar="ID", help="ID удаляемой записи.")
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        result = delete_task_memory(args.task, args.id)
-    except MemoryOperationError as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return EXIT_OK
-
-
-def run_set_status(argv: list[str]) -> int:
-    from .task_capsule.metadata import RUN_STATUSES, TaskMetadataError, set_completed
-
-    parser = _task_command_parser(
-        "set-status",
-        "Записать status completed и last_review_run_status review_completed "
-        "в _review_info/meta.txt текущего каталога задачи.",
-    )
-    parser.add_argument(
-        "--run-status",
-        choices=RUN_STATUSES,
-        default="review_completed",
-        help="Статус запуска (по умолчанию: review_completed).",
-    )
-    args, parse_code = parse_args_or_usage(parser, argv)
-    if args is None:
-        return parse_code if parse_code is not None else EXIT_USAGE
-    try:
-        set_completed(Path.cwd(), run_status=args.run_status)
-    except TaskMetadataError as exc:
-        _print_task_metadata_error(exc)
-        return EXIT_USAGE
-    return EXIT_OK
+    code = run_local_service(argv)
+    return EXIT_USAGE if code == 2 else code
 
 
 @dataclass(frozen=True)
 class CommandSpec:
     runner: Callable[[list[str]], int]
     help: str
-    group: str
 
 
-def _run_stage1(entrypoint: str, argv: list[str]) -> int:
-    from .review_result import stage1_cli
-
-    return getattr(stage1_cli, entrypoint)(argv)
-
-
-def _run_stage2(entrypoint: str, argv: list[str]) -> int:
-    from .review_result import stage2_cli
-
-    return getattr(stage2_cli, entrypoint)(argv)
-
-
-def _run_repository_context(command: str, argv: list[str]) -> int:
-    from .repository_context.cli import main
-
-    return main(command, argv)
-
-
-COMMAND_GROUPS = {
-    "general": "Общие команды",
-    "stage1": "Stage 1",
-    "stage2": "Stage 2",
-}
-
-# Единый grouped registry питает dispatch, root usage, root help и diagnostics.
 COMMAND_TABLE: dict[str, CommandSpec] = {
-    "init": CommandSpec(run_init, "Подготовить каталог ревью.", "general"),
-    "prefix-config": CommandSpec(run_prefix_config, "Операции с конфигурацией префиксов.", "general"),
-    "validate-review-yaml": CommandSpec(run_validate_review_yaml, "Проверить YAML-результат ревью.", "general"),
-    "render-review-report": CommandSpec(run_render_review_report, "Собрать Markdown-отчёт ревью.", "general"),
-    "local-service": CommandSpec(_run_local_service, "Запустить локальный loopback review service.", "general"),
-    "mcp-registry-entry": CommandSpec(run_mcp_registry_entry, "Вывести одну запись task-local MCP registry.", "general"),
-    "check-ready": CommandSpec(run_check_ready, "Проверить готовность текущей task capsule.", "general"),
-    "mcp-ready": CommandSpec(run_mcp_ready, "Проверить разрешение MCP в текущей задаче.", "general"),
-    "read-meta-summary": CommandSpec(run_read_meta_summary, "Прочитать compact metadata задачи.", "general"),
-    "memory-read": CommandSpec(run_memory_read, "Вывести сохранённые правила задачи.", "general"),
-    "memory-add": CommandSpec(run_memory_add, "Добавить или заменить правило задачи.", "general"),
-    "memory-delete": CommandSpec(run_memory_delete, "Удалить правило задачи по ID.", "general"),
-    "set-status": CommandSpec(run_set_status, "Записать completion metadata задачи.", "general"),
-    "code-search": CommandSpec(lambda argv: _run_repository_context("code-search", argv), "Найти текст в TARGET подготовленного ревью.", "general"),
-    "file-find": CommandSpec(lambda argv: _run_repository_context("file-find", argv), "Найти путь файла в TARGET подготовленного ревью.", "general"),
-    "file-read": CommandSpec(lambda argv: _run_repository_context("file-read", argv), "Прочитать строки файла в TARGET подготовленного ревью.", "general"),
-    "stage1-add-candidate": CommandSpec(lambda argv: _run_stage1("add_main", argv), "Добавить кандидата.", "stage1"),
-    "stage1-remove-candidate": CommandSpec(lambda argv: _run_stage1("remove_main", argv), "Удалить кандидата до Stage 2.", "stage1"),
-    "stage1-list-candidates": CommandSpec(lambda argv: _run_stage1("list_main", argv), "Вывести кандидатов.", "stage1"),
-    "stage1-link-dev-standard": CommandSpec(lambda argv: _run_stage1("link_dev_main", argv), "Привязать стандарт разработки.", "stage1"),
-    "stage1-link-platform-index": CommandSpec(lambda argv: _run_stage1("link_platform_main", argv), "Привязать индекс платформы.", "stage1"),
-    "stage1-link-bsp-file": CommandSpec(lambda argv: _run_stage1("link_bsp_main", argv), "Привязать файл БСП.", "stage1"),
-    "stage1-unlink-dev-standard": CommandSpec(lambda argv: _run_stage1("unlink_dev_main", argv), "Отвязать стандарт разработки.", "stage1"),
-    "stage1-unlink-platform-index": CommandSpec(lambda argv: _run_stage1("unlink_platform_main", argv), "Отвязать индекс платформы.", "stage1"),
-    "stage1-unlink-bsp-file": CommandSpec(lambda argv: _run_stage1("unlink_bsp_main", argv), "Отвязать файл БСП.", "stage1"),
-    "stage2-upsert-finding": CommandSpec(lambda argv: _run_stage2("finding_main", argv), "Добавить или обновить finding.", "stage2"),
-    "stage2-upsert-verification-channel": CommandSpec(lambda argv: _run_stage2("verification_channel_main", argv), "Добавить или обновить verification channel.", "stage2"),
-    "stage2-upsert-trace": CommandSpec(lambda argv: _run_stage2("trace_main", argv), "Добавить или обновить trace.", "stage2"),
-    "stage2-set-result": CommandSpec(lambda argv: _run_stage2("set_result_main", argv), "Записать публичный результат.", "stage2"),
+    "init": CommandSpec(run_init, "Подготовить каталог ревью."),
+    "prefix-config": CommandSpec(run_prefix_config, "Операции с конфигурацией префиксов."),
+    "local-service": CommandSpec(_run_local_service, "Запустить HTTP-сервис ревью."),
 }
 
 
 def _format_command_catalog() -> str:
-    sections: list[str] = []
-    for group, title in COMMAND_GROUPS.items():
-        lines = [f"{title}:"]
-        lines.extend(
-            f"  {name:<36} {spec.help}"
-            for name, spec in COMMAND_TABLE.items()
-            if spec.group == group
-        )
-        sections.append("\n".join(lines))
-    return "\n\n".join(sections)
+    lines = ["Общие команды:"]
+    lines.extend(f"  {name:<36} {spec.help}" for name, spec in COMMAND_TABLE.items())
+    return "\n".join(lines)
 
 
 def build_root_parser() -> argparse.ArgumentParser:

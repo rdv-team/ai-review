@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from ..infrastructure.text_files import replace_text_lf
 from .inspection import META_FILE, TaskCapsuleInspection, inspect_task_capsule
 
 
@@ -91,6 +92,10 @@ def read_meta_summary(
     }
 
 
+def read_task_key(task_root: Path) -> str | None:
+    return _read_meta_values(_meta_path(task_root)).get("task") or None
+
+
 def is_mcp_enabled(task_root: Path) -> bool:
     """Legacy capsules keep MCP enabled; init records an explicit off choice."""
     values = _read_meta_values(_meta_path(task_root))
@@ -139,6 +144,6 @@ def set_completed(task_root: Path, *, run_status: RunStatus = "review_completed"
     output.append(f"review_run_history: {_utc_timestamp()} {run_status}")
 
     try:
-        meta_path.write_bytes(("\n".join(output) + "\n").encode("utf-8"))
+        replace_text_lf(meta_path, "\n".join(output) + "\n")
     except OSError as exc:
         raise MetadataWriteError from exc

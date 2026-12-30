@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="750" viewBox="0 0 1240 750" role="img" aria-labelledby="title description">
+  <title id="title">Клиент и сервер RDV AIR</title>
+  <desc id="description">Расширение Chrome на Windows отправляет задачу из Jira на сервер Linux. Сервис управляет доступом, очередью ревью, журналами и аналитикой. На сервере работают Git и OpenCode v2, подключаются MCP-серверы 1С и хранятся отчёты. Для обсуждения замечаний OpenCode Desktop читает отчёт и ищет код через MCP RDV AIR.</desc>
+  <style>
+    text { font-family: "Segoe UI", Arial, "Liberation Sans", sans-serif; font-size: 24px; fill: #103751 }
+    .title { font-size: 29px; font-weight: 700; fill: white }
+    .subtitle { font-size: 22px; fill: #b6f1ff }
+    .label { font-weight: 700 }
+    .note { font-size: 21px; fill: #34566d }
+    .icon { fill: none; stroke: #087ba2; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+    .header { stroke: #79e1fa }
+    .arrow { fill: none; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+
+  <rect width="1240" height="750" rx="20" fill="#fff"/>
+
+  <g id="client">
+    <rect x="10" y="10" width="380" height="578" rx="18" fill="#f3faff" stroke="#acd5e6" stroke-width="2"/>
+    <path d="M10 108V28a18 18 0 0 1 18-18h344a18 18 0 0 1 18 18v80Z" fill="#174f77"/>
+    <g class="icon header" transform="translate(34 37)">
+      <rect width="52" height="34" rx="4"/>
+      <path d="M26 34v10M14 44h24M1 10h50M8 5h1m5 0h1"/>
+    </g>
+    <text class="title" x="106" y="54">Клиент</text>
+    <text class="subtitle" x="106" y="84">Windows</text>
+    <path d="M34 228H366M34 348H366M34 468H366" stroke="#c5e0ed"/>
+
+    <g class="icon" transform="translate(36 144)">
+      <path d="M1 20 46 2 30 47 21 28Z M21 28 46 2"/>
+    </g>
+    <text class="label" x="106" y="162">Расширение Chrome</text>
+    <text class="note" x="106" y="194">Запуск ревью из Jira</text>
+
+    <g class="icon" transform="translate(36 265)">
+      <path d="M2 41V29M16 41V17M30 41V23M44 41V4M2 17 16 6l14 6 14-13"/>
+    </g>
+    <text class="label" x="106" y="282">Статус и сводка</text>
+    <text class="note" x="106" y="314">Ход проверки и итоги</text>
+
+    <g class="icon" transform="translate(37 385)">
+      <rect width="45" height="46" rx="5"/>
+      <path d="M0 22h45M22 0v46M6 11h10M28 34h11M33.5 28.5v11"/>
+    </g>
+    <text class="label" x="106" y="402">Изменения кода</text>
+    <text class="note" x="106" y="434">Сравнение версий кода</text>
+
+    <g class="icon" transform="translate(38 504)">
+      <path d="M3 0H26L40 14V47H3Z M26 0V14H40 M12 30l7 7 12-14"/>
+    </g>
+    <text class="label" x="106" y="522">Отчёт ревью</text>
+    <text class="note" x="106" y="554">Решения по замечаниям</text>
+
+    <rect x="10" y="608" width="380" height="132" rx="18" fill="#f3faff" stroke="#acd5e6" stroke-width="2"/>
+    <g class="icon" transform="translate(36 652)">
+      <path d="M8 1h31a7 7 0 0 1 7 7v19a7 7 0 0 1-7 7H22L8 45V34a7 7 0 0 1-7-7V8a7 7 0 0 1 7-7Z"/>
+      <path d="M12 18h1m10 0h1m10 0h1"/>
+    </g>
+    <text class="label" x="106" y="668">OpenCode Desktop</text>
+    <text class="note" x="106" y="700">По желанию</text>
+  </g>
+
+  <g id="connection" text-anchor="middle">
+    <text class="label" x="579" y="141">Ключ задачи или MR</text>
+    <path class="arrow" stroke="#2774bb" d="M414 171H744m-16-14 16 14-16 14"/>
+    <rect x="415" y="289" width="328" height="104" rx="18" fill="#e1f8f6"/>
+    <g class="icon" transform="translate(437 310)">
+      <rect x="1" y="12" width="23" height="18" rx="3"/>
+      <path d="M6 12V8a6.5 6.5 0 0 1 13 0v4M12.5 20v3"/>
+    </g>
+    <text class="label" x="600" y="334">HTTPS через прокси</text>
+    <text class="note" x="579" y="370">Персональный токен</text>
+    <path class="arrow" stroke="#168987" d="M744 511H414m16-14-16 14 16 14"/>
+    <text class="label" x="579" y="553">Статус и отчёт</text>
+
+    <text class="label" x="579" y="650">Обсуждение замечаний</text>
+    <path class="arrow" stroke="#168987" d="M414 677H744m-16-14 16 14-16 14M430 663l-16 14 16 14"/>
+    <text class="note" x="579" y="718">MCP · Только чтение</text>
+  </g>
+
+  <g id="server">
+    <rect x="768" y="10" width="462" height="730" rx="18" fill="#f1fbfb" stroke="#a9dadd" stroke-width="2"/>
+    <path d="M768 108V28a18 18 0 0 1 18-18h426a18 18 0 0 1 18 18v80Z" fill="#013f53"/>
+    <g class="icon header" transform="translate(791 36)">
+      <rect width="48" height="20" rx="4"/>
+      <rect y="27" width="48" height="20" rx="4"/>
+      <path d="M9 10h2m7 0h2M9 37h2m7 0h2"/>
+    </g>
+    <text class="title" x="857" y="54">Сервер RDV AIR</text>
+    <text class="subtitle" x="857" y="84">Linux</text>
+    <path d="M791 236H1207M791 329H1207M791 422H1207M791 515H1207M791 608H1207" stroke="#bedfe2"/>
+
+    <g class="icon" transform="translate(790 148)">
+      <circle cx="18" cy="12" r="10"/>
+      <path d="M1 43v-5c0-16 34-16 34 0v5M34 3a10 10 0 0 1 0 18M39 28q10 3 10 12v3"/>
+    </g>
+    <text class="label" x="857" y="147">Сервис ревью</text>
+    <text class="note" x="857" y="178">Управление пользователями</text>
+    <text class="note" x="857" y="207">Очередь, журналы и аналитика</text>
+
+    <g class="icon" transform="translate(794 263)">
+      <circle cx="7" cy="5" r="5"/><circle cx="7" cy="34" r="5"/><circle cx="34" cy="5" r="5"/>
+      <path d="M7 10v19M34 10c0 18-27 4-27 19"/>
+    </g>
+    <text class="label" x="857" y="278">Репозитории Git</text>
+    <text class="note" x="857" y="309">Коммиты и GitLab MR</text>
+
+    <g class="icon" transform="translate(793 356)">
+      <path d="m11 7-11 12 11 12M31 7l11 12-11 12M25 1l-9 36"/>
+    </g>
+    <text class="label" x="857" y="371">Агент OpenCode v2</text>
+    <text class="note" x="857" y="402">Аудитор и критик</text>
+
+    <g class="icon" transform="translate(791 449)">
+      <path d="M24 7Q15 0 1 2v33q14-2 23 5 9-7 23-5V2Q33 0 24 7V40"/>
+    </g>
+    <text class="label" x="857" y="464">Внешние MCP для 1С</text>
+    <text class="note" x="857" y="495">Стандарты, БСП, справка, синтаксис</text>
+
+    <g class="icon" transform="translate(792 541)">
+      <path d="M1 5h16l5 6h22v28H1Z M1 17h43"/>
+    </g>
+    <text class="label" x="857" y="557">Отчёты и история</text>
+    <text class="note" x="857" y="588">Замечания и решения команды</text>
+
+    <g class="icon" transform="translate(792 650)">
+      <circle cx="17" cy="17" r="16"/>
+      <path d="m29 29 15 15M10 17h14M17 10v14"/>
+    </g>
+    <text class="label" x="857" y="650">MCP для обсуждений</text>
+    <text class="note" x="857" y="681">Поиск по коду, чтение отчёта</text>
+    <text class="note" x="857" y="710">и памяти задачи</text>
+  </g>
+</svg>

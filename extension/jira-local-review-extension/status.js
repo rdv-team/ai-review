@@ -30,16 +30,16 @@
     already_running: "Ревью уже выполняется"
   };
 
-  const RUNNING = new Set([
+  const ACTIVE_STAGES = [
     "queued",
     "preflight_running",
     "init_running",
     "init_done",
     "review_starting",
     "review_running",
-    "postprocess_running",
-    "already_running"
-  ]);
+    "postprocess_running"
+  ];
+  const RUNNING = new Set([...ACTIVE_STAGES, "already_running"]);
   const DONE = new Set(["done", "done_with_warnings", "already_done", "summary_unavailable"]);
   const ERROR = new Set([
     "service_unavailable",
@@ -81,6 +81,7 @@
       availableActions: status && Array.isArray(status.availableActions) ? status.availableActions : [],
       issueKey: status ? status.issueKey : null,
       jobId: status ? status.jobId : null,
+      ownerName: status?.ownerName || null,
       startedAt: status ? status.startedAt : null,
       updatedAt: status ? status.updatedAt : null,
       durationSec: status ? status.durationSec : null,
@@ -89,9 +90,9 @@
       reportPath: status ? status.reportPath : null,
       reasoningPath: status ? status.reasoningPath : null,
       summary: status ? status.summary : null,
+      decisionCounts: status?.decisionCounts ?? null,
       tokenUsage: status ? status.tokenUsage : null,
       warnings: status && Array.isArray(status.warnings) ? status.warnings : [],
-      manualCommand: status ? status.manualCommand : null,
       latestAttempt: status && status.latestAttempt && typeof status.latestAttempt === "object" ? status.latestAttempt : null,
       error,
       feedback,
@@ -101,6 +102,11 @@
 
   function isActiveStatus(status) {
     return RUNNING.has(normalizeStatus(status).detailStatus);
+  }
+
+  function isEarlierStage(next, previous) {
+    const stage = ACTIVE_STAGES.indexOf(next.detailStatus);
+    return stage >= 0 && stage < ACTIVE_STAGES.indexOf(previous.detailStatus);
   }
 
   function iconState(status) {
@@ -120,7 +126,14 @@
     return "default";
   }
 
-  const api = { DETAIL_TEXT, displayStatus, normalizeStatus, isActiveStatus, iconState };
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds)) return "";
+    const minutes = Math.floor(seconds / 60);
+    const rest = Math.floor(seconds % 60);
+    return minutes ? `${minutes} мин ${rest} с` : `${rest} с`;
+  }
+
+  const api = { DETAIL_TEXT, displayStatus, normalizeStatus, isActiveStatus, isEarlierStage, iconState, formatDuration };
   root.RdvReviewStatus = api;
   if (typeof module !== "undefined") {
     module.exports = api;

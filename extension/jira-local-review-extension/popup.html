@@ -3,127 +3,114 @@
   <head>
     <meta charset="utf-8">
     <title>RDV AIR</title>
-    <style>
-      html, body { width: 380px; min-width: 380px; max-width: 380px; }
-      body { background: #f4fbfd; color: #013f53; margin: 0; }
-    </style>
+    <link rel="stylesheet" href="ui.css">
     <link rel="stylesheet" href="popup.css">
   </head>
   <body>
-    <main class="popup">
+    <main class="panel">
       <header class="topbar">
-        <div id="issueKey" class="issue-key">JIRA</div>
+        <h1 id="issueKey" class="issue-key">JIRA</h1>
         <div class="brand">
-          <img class="brand-logo" src="icons/rdv-swift.svg" alt="" width="32" height="32">
-          <span class="brand-name">RDV <em>AIR</em></span>
+          <img id="brandLogo" src="icons/rdv-swift.svg" alt="" width="32" height="32">
+          <span>RDV <em>AIR</em></span>
         </div>
-        <button id="refreshButton" class="icon-button" title="Обновить" aria-label="Обновить">↻</button>
+        <button id="refreshButton" class="secondary icon-button refresh" title="Обновить" aria-label="Обновить" disabled></button>
         <div id="issueTitle" class="issue-title"></div>
       </header>
 
+      <div id="panelLoading" class="panel-loading icon spinner" role="status">Загружаем данные…</div>
+
       <section class="status-band" id="statusBand">
-        <div class="status-main">
-          <div id="displayStatus" class="display-status">Новая</div>
-          <div id="detailStatus" class="detail-status">Ожидание</div>
-          <div id="duration" class="duration"></div>
+        <span class="icon status-mark" aria-hidden="true"></span>
+        <div class="status-main" role="status">
+          <h2 id="displayStatus">Новая</h2>
+          <div id="detailStatus" class="detail">Ожидание</div>
+          <div class="status-meta">
+            <div id="duration" class="icon duration timer"></div>
+            <span id="freshness" tabindex="0" aria-describedby="freshnessDetails" hidden></span>
+            <span id="freshnessDetails" role="tooltip"></span>
+          </div>
         </div>
-        <div class="status-actions">
-          <button id="openAgentLog" type="button" class="agent-log-button log-file-button" title="Открыть лог агента" aria-label="Открыть лог агента" hidden></button>
-          <button id="openChanges" type="button" class="agent-log-button code-button" title="Открыть изменения" aria-label="Открыть изменения" hidden>&lt;/&gt;</button>
-        </div>
+        <button id="openAgentLog" type="button" class="secondary icon-button document waitable" title="Показать ход выполнения" aria-label="Показать ход выполнения" hidden></button>
+        <button id="openChanges" type="button" class="secondary icon-button code waitable" title="Открыть изменения" aria-label="Открыть изменения" hidden></button>
       </section>
 
       <section class="state-details" id="stateDetails">
         <section class="diagnostics" id="diagnostics" hidden></section>
         <section class="warnings" id="warningsSection" hidden>
-          <div class="section-title">Предупреждения</div>
+          <h3>Предупреждения</h3>
           <ul id="warningsList"></ul>
-        </section>
-        <section class="handoff" id="handoffSection" hidden>
-          <div class="section-title">Ручной запуск</div>
-          <div id="handoffTaskDir" class="handoff-path"></div>
-          <pre id="handoffCommand" class="handoff-command"></pre>
         </section>
       </section>
 
-      <section class="source-selector" id="sourceSelector">
-        <div class="source-mode" role="group" aria-label="Источник ревью">
-          <button id="sourceTask" type="button" class="source-mode-button active">TASK</button>
-          <button id="sourceMr" type="button" class="source-mode-button">MR</button>
+      <section class="source-selector" id="sourceSelector" hidden>
+        <div class="tabs" role="group" aria-label="Источник ревью">
+          <button id="sourceTask" type="button" aria-pressed="true">TASK</button>
+          <button id="sourceMr" type="button" aria-pressed="false">MR</button>
         </div>
         <div id="mrList" class="mr-list" hidden></div>
       </section>
 
       <section class="user-instruction-control" id="userInstructionControl" hidden>
-        <div class="user-instruction-copy">
-          <div class="user-instruction-title">Инструкция агенту</div>
-          <div id="userInstructionState" class="user-instruction-state" role="status" aria-live="polite">
-            Проверка…
-          </div>
-          <div id="userInstructionError" class="user-instruction-error" role="alert" hidden></div>
+        <div class="instruction-copy">
+          <h3>Инструкция агенту</h3>
+          <div id="userInstructionState" class="detail" role="status" aria-live="polite">Проверка…</div>
+          <div id="userInstructionError" class="instruction-error" role="alert" hidden></div>
         </div>
-        <button id="openInstructionEditor" type="button" class="secondary">Редактировать</button>
-      </section>
-
-      <section class="report-action">
-        <button id="openReport" class="secondary" hidden>Открыть отчет</button>
-        <button id="openReasoning" class="secondary" hidden>Открыть рассуждения</button>
+        <button id="openInstructionEditor" type="button" class="icon tertiary pencil">Редактировать</button>
       </section>
 
       <section class="review-actions">
-        <div id="submitSlot" class="confirm-slot">
-          <button id="submitReview" class="primary confirm-trigger">Отправить на ревью</button>
-          <div id="submitConfirmActions" class="confirm-actions" inert aria-hidden="true">
-            <button id="submitConfirmSend" class="primary confirm-send">Отправить</button>
-            <button id="submitConfirmCancel" class="danger">Отменить</button>
+        <button id="openReport" class="icon primary document full waitable" hidden>Открыть отчёт</button>
+        <button id="openReasoning" class="icon secondary message waitable" hidden>Рассуждения</button>
+        <div id="submitSlot" class="submit-slot" hidden>
+          <button id="submitReview" class="icon primary send">Отправить на ревью</button>
+          <div id="submitConfirmActions" class="confirm-actions" hidden>
+            <button id="submitConfirmSend" class="icon primary send">Отправить</button>
+            <button id="submitConfirmCancel" class="icon secondary cross">Отменить</button>
           </div>
         </div>
-        <div id="prepareSlot" class="confirm-slot" hidden>
-          <button id="prepareReview" class="secondary confirm-trigger">Подготовить без запуска</button>
-          <div id="prepareConfirmActions" class="confirm-actions" inert aria-hidden="true">
-            <button id="prepareConfirmSend" class="primary confirm-send">Отправить</button>
-            <button id="prepareConfirmCancel" class="danger">Отменить</button>
-          </div>
-        </div>
-        <button id="cancelReview" class="danger" hidden>Отмена</button>
+        <button id="cancelReview" class="icon secondary cross full waitable" hidden>Отмена</button>
       </section>
 
       <section class="summary" id="summarySection" hidden>
-        <div class="section-title">Сводка</div>
-        <div class="summary-grid">
-          <span>Критично</span><b id="criticalCount">0</b>
-          <span>Важно</span><b id="majorCount">0</b>
-          <span>Желательно</span><b id="minorCount">0</b>
-          <span>Токены</span><b id="tokenUsage">—</b>
+        <h2>Сводка</h2>
+        <div class="summary-row"><span class="critical" aria-hidden="true"></span>Критично<b id="criticalCount"></b></div>
+        <div class="summary-row"><span class="major" aria-hidden="true"></span>Важно<b id="majorCount"></b></div>
+        <div class="summary-row"><span class="minor" aria-hidden="true"></span>Желательно<b id="minorCount"></b></div>
+        <div class="decision-rows" id="decisionRows" hidden>
+          <div class="summary-row"><span class="icon check" aria-hidden="true"></span>Принято<b id="acceptedCount"></b></div>
+          <div class="summary-row"><span class="icon cross" aria-hidden="true"></span>Отклонено<b id="rejectedCount"></b></div>
         </div>
       </section>
 
-      <section class="settings-panel" id="settingsPanel">
-        <div class="settings-panel-heading">Настройки</div>
-        <div class="settings-tabs" role="tablist" aria-label="Настройки">
-          <button id="settingsTabService" type="button" role="tab" class="settings-tab active" aria-selected="true" aria-controls="servicePanel">Локальный сервис</button>
-          <button id="settingsTabConfig" type="button" role="tab" class="settings-tab" aria-selected="false" aria-controls="configPanel">Конфигурация проекта</button>
+      <section class="config" id="projectPanel" hidden>
+        <div class="section-heading">
+          <h2 id="projectHeading"></h2>
+          <button id="openProjectConfig" class="icon secondary settings" type="button" hidden>Настроить</button>
         </div>
-        <div id="servicePanel" role="tabpanel" class="settings-tab-panel service-settings" aria-labelledby="settingsTabService">
-          <div class="service-grid">
-            <label class="field compact">
-              <span>Port</span>
-              <input id="servicePort" type="number" min="1" max="65535" value="8765">
-            </label>
-            <label class="field">
-              <span>Token</span>
-              <input id="serviceToken" type="password" autocomplete="off">
-            </label>
-          </div>
-          <button id="saveServiceSettings" class="secondary">Сохранить сервис</button>
+        <div id="projectReadiness"></div>
+        <div id="missingConfigFields"></div>
+      </section>
+
+      <section class="config" id="servicePanel">
+        <div class="section-heading">
+          <h2>Сервис</h2>
+          <h3 id="serviceReadiness" class="service-readiness" role="status">Проверяем связь…</h3>
         </div>
-        <div id="configPanel" role="tabpanel" class="settings-tab-panel config" aria-labelledby="settingsTabConfig" hidden>
-          <section class="config" id="configSection">
-            <div id="configReadiness" class="config-readiness">Конфигурация не готова</div>
-            <div id="selectedIde" class="config-detail">IDE: —</div>
-            <div id="missingConfigFields" class="config-detail"></div>
-            <button id="openProjectConfig" class="secondary">Настроить проект…</button>
-          </section>
+        <div id="serviceAddress"></div>
+        <div id="serviceTokenStatus"></div>
+        <div class="service-actions">
+          <button id="openServiceSettings" class="icon secondary plug" type="button">Подключить сервис</button>
+          <button id="openUsers" class="icon secondary users waitable" type="button" hidden>Пользователи</button>
+          <button id="openServiceEvents" class="icon secondary events waitable" type="button" hidden>Журнал событий</button>
+          <button id="openAnalytics" class="icon secondary chart waitable" type="button" hidden>Аналитика</button>
+        </div>
+        <div id="extensionUpdate" class="extension-update" hidden>
+          <strong id="extensionVersions"></strong>
+          <button id="downloadExtension" class="icon primary download waitable" type="button">Скачать обновление</button>
+          <div class="detail">Распакуйте ZIP в папку расширения с заменой файлов. На странице chrome://extensions нажмите значок перезагрузки у RDV AIR. Обновите вкладку Jira.</div>
+          <div id="extensionDownloadStatus" role="status" hidden></div>
         </div>
       </section>
     </main>

@@ -31,6 +31,10 @@ class ToolError(RuntimeError):
         self.exit_code = exit_code
 
 
+class GitTimeoutError(ToolError):
+    """Истекло время выполнения команды Git или всей операции чтения."""
+
+
 def git_env(*, local_only: bool = False) -> dict[str, str]:
     """Окружение для git-подпроцесса: неинтерактивная аутентификация."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
@@ -54,7 +58,7 @@ def _run(args: list[str], cwd: Path | None = None,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ToolError('Превышено время ожидания Git-команды.') from exc
+        raise GitTimeoutError('Превышено время ожидания Git-команды.') from exc
     if check and result.returncode != 0:
         cmd = " ".join(args)
         err = result.stderr.decode("utf-8", errors="replace").strip()
@@ -123,7 +127,7 @@ def stream_git(args: list[str], consume: Callable[[BinaryIO], None], *,
             process.wait()
             reader.join()
             if expired.is_set():
-                raise ToolError("Превышено время ожидания Git-команды.")
+                raise GitTimeoutError("Превышено время ожидания Git-команды.")
             if process.returncode:
                 error = b"".join(stderr).decode("utf-8", errors="replace").strip()
                 raise ToolError(f"Git завершился с ошибкой: {error}")

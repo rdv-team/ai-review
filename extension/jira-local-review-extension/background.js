@@ -13,11 +13,7 @@ const TRUSTED_STORAGE_ACCESS = "TRUSTED_CONTEXTS";
 let selectionStore;
 let selectionQueue = Promise.resolve();
 
-async function selectionContext(context) {
-  const settings = await getSettings();
-  const api = new globalThis.RdvLocalReviewApi.LocalReviewApi(settings);
-  const response = await api.getPrefixConfig(context.issueKey.split("-", 1)[0]);
-  const config = response.config || {};
+function selectionSource(context, config, connection) {
   const init = context.init ? { ...context.init } : null;
   if (init) delete init.mrTitle;
   return {
@@ -25,26 +21,40 @@ async function selectionContext(context) {
     mode: context.mode === "mr" ? "mr" : "task",
     init,
     config: { repoPath: config.repoPath, branch: config.branch, remote: config.remote },
-    service: { port: settings.port }
+    service: connection
   };
+}
+
+async function selectionContext(context, settings) {
+  const api = new globalThis.RdvLocalReviewApi.LocalReviewApi(settings, chrome.storage.local);
+  await api.checkConnection();
+  const response = await api.getPrefixConfig(context.issueKey.split("-", 1)[0]);
+  return selectionSource(context, response.config || {}, settings.connection);
 }
 
 async function executeSelectionCommand(message) {
   if (!selectionStore) selectionStore = globalThis.RdvCommitSelection.createStore(chrome.storage.session);
   if (message.command === "issue" || message.command === "consume") return selectionStore(message.command, message);
-  if (message.command === "activate") {
-    return selectionStore("activate", { context: await selectionContext(message.context) });
+  const settings = await getSettings(message.connection);
+  if (message.command === "restore") {
+    if (message.connection !== settings.connection) throw new Error("stale_connection");
+    return selectionStore("restore", {
+      context: selectionSource(message.context, message.config, settings.connection),
+      snapshot: message.snapshot, draftId: message.draftId, usePanelSource: message.usePanelSource
+    });
   }
-  const draft = await selectionStore(message.command === "current" ? "current" : "read", message);
-  if (!draft) return null;
-  const currentContext = await selectionContext(draft.context);
+  if (message.command === "activate") {
+    return selectionStore("activate", { context: await selectionContext(message.context, settings), draftId: message.draftId });
+  }
+  if (message.command !== "read" && message.command !== "apply") throw new Error("invalid_command");
+  const draft = await selectionStore("read", message);
+  if (draft.context.service !== settings.connection) throw new Error("stale_draft");
+  const currentContext = await selectionContext(draft.context, settings);
   if (globalThis.RdvCommitSelection.identity(currentContext) !== globalThis.RdvCommitSelection.identity(draft.context)) {
     await selectionStore("activate", { context: currentContext });
-    if (message.command === "current") return selectionStore("current", message);
     throw new Error("stale_draft");
   }
-  if (message.command === "current") return draft;
-  return selectionStore(message.command, message);
+  return message.command === "read" ? draft : selectionStore("apply", message);
 }
 
 function handleSelectionCommand(message) {
@@ -108,58 +118,56 @@ function reportStorageAccessFailure(error, logger = console) {
   return false;
 }
 
-async function getActiveIssueStatus() {
+async function getActiveIssueStatus(changedTabId) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const parsed = globalThis.RdvIssue.parseIssueFromUrl(tab && tab.url ? tab.url : "");
-  if (parsed.ok) await handleSelectionCommand({ command: "issue", issueKey: parsed.issueKey });
   if (!parsed.ok) {
     return null;
   }
-  const key = `issue:${parsed.issueKey}`;
-  const stored = await chrome.storage.local.get(key);
+  if (tab.id === changedTabId) {
+    await handleSelectionCommand({ command: "issue", issueKey: parsed.issueKey });
+  }
+  const settings = await getSettings().catch(() => null);
+  if (!settings) return null;
+  const key = globalThis.RdvLocalReviewApi.reviewCacheKey(settings.connection, parsed.issueKey);
+  const stored = await chrome.storage.session.get(key);
   return stored[key] && stored[key].status ? stored[key].status : { detailStatus: "issue_detected" };
 }
 
-async function updateActiveActionIcon() {
-  const status = await getActiveIssueStatus();
+async function updateActiveActionIcon(changedTabId) {
+  const status = await getActiveIssueStatus(changedTabId);
   await setActionIcon(status);
 }
 
-async function getSettings() {
-  const stored = await chrome.storage.local.get({ servicePort: 8765, serviceToken: "" });
-  return { port: stored.servicePort, token: stored.serviceToken };
+function getSettings(expectedConnection) {
+  return globalThis.RdvLocalReviewApi.getServiceSettings(chrome.storage.local, expectedConnection);
 }
 
-async function saveIssueState(context, status) {
-  if (!context || !context.issueKey) {
-    return;
-  }
-  const key = `issue:${context.issueKey}`;
-  const current = await chrome.storage.local.get(key);
-  const previous = current[key] || {};
-  const previousContext = previous.context || {};
-  const nextContext = Object.assign({}, context);
-  if (
-    previousContext.issueKey === context.issueKey &&
-    previousContext.mrDiscovery &&
-    !context.mrDiscovery
-  ) {
-    nextContext.mrDiscovery = previousContext.mrDiscovery;
-    nextContext.mergeRequests = Array.isArray(previousContext.mergeRequests) ? previousContext.mergeRequests : [];
-  }
-  const nextStatus = status === undefined ? previous.status || null : status;
-  await chrome.storage.local.set({ [key]: { context: nextContext, status: nextStatus, updatedAt: Date.now() } });
+async function saveJiraContext(context) {
+  if (!context?.issueKey) return;
+  await chrome.storage.local.set({ [`issue:${context.issueKey}`]: { context } });
   await updateActiveActionIcon().catch(() => null);
 }
 
-async function refreshIssueStatus(issueKey) {
-  const settings = await getSettings();
-  const api = new globalThis.RdvLocalReviewApi.LocalReviewApi(settings);
-  const response = await api.getReviewByIssue(issueKey);
-  const key = `issue:${issueKey}`;
-  const current = await chrome.storage.local.get(key);
-  const previous = current[key] || {};
-  await saveIssueState(previous.context || { issueKey }, response.status);
+function statusClient(settings) {
+  const api = new globalThis.RdvLocalReviewApi.LocalReviewApi(settings, chrome.storage.local);
+  return { api, ready: api.checkConnection() };
+}
+
+async function refreshIssueStatus(issueKey, { api, ready }) {
+  let response;
+  try {
+    await ready;
+    response = await api.getReviewByIssue(issueKey);
+  } catch (error) {
+    if (globalThis.RdvLocalReviewApi.accessLost(error)) {
+      await globalThis.RdvLocalReviewApi.clearIssueCache(chrome.storage.session, api.connection, issueKey);
+    }
+    throw error;
+  }
+  // Keep the MR cache separate so polling cannot overwrite a discovery result.
+  const key = globalThis.RdvLocalReviewApi.reviewCacheKey(api.connection, issueKey);
+  await chrome.storage.session.set({ [key]: { issueKey, status: response.status } });
   return response.status;
 }
 
@@ -168,6 +176,10 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
 }
 
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.alarms) {
+  chrome.runtime.onInstalled.addListener(() => {
+    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
+  });
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message && message.type === "commitSelection") {
       if (!_sender || typeof _sender.url !== "string" || !_sender.url.startsWith(chrome.runtime.getURL(""))) {
@@ -176,19 +188,25 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.alarms) {
       }
       handleSelectionCommand(message)
         .then((draft) => sendResponse({ ok: true, draft }))
-        .catch((error) => sendResponse({ ok: false, error: error.code || error.message || "storage_unavailable" }));
+        .catch((error) => sendResponse({
+          ok: false, error: error.code || error.message || "storage_unavailable", message: error.message
+        }));
       return true;
     }
     if (message && message.type === "jiraContext") {
-      saveIssueState(message.context).then(() => sendResponse({ ok: true }));
+      saveJiraContext(message.context)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
       return true;
     }
     if (message && message.type === "issueStatusChanged") {
-      saveIssueState(message.context, message.status).then(() => sendResponse({ ok: true }));
+      updateActiveActionIcon().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
       return true;
     }
     if (message && message.type === "refreshIssueStatus") {
-      refreshIssueStatus(message.issueKey)
+      getSettings(message.connection)
+        .then((settings) => refreshIssueStatus(message.issueKey, statusClient(settings)))
+        .finally(() => updateActiveActionIcon().catch(() => null))
         .then((status) => sendResponse({ ok: true, status }))
         .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
       return true;
@@ -201,20 +219,31 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.alarms) {
     if (alarm.name !== ACTIVE_ALARM) {
       return;
     }
-    const stored = await chrome.storage.local.get(null);
-    const activeIssues = Object.values(stored)
-      .filter((item) => item && item.context && item.context.issueKey && shouldPollStatus(item.status))
-      .map((item) => item.context.issueKey);
-    await Promise.all(activeIssues.map((issueKey) => refreshIssueStatus(issueKey).catch(() => null)));
+    const settings = await getSettings().catch(() => null);
+    if (!settings) return;
+    const stored = await chrome.storage.session.get(null);
+    const prefix = globalThis.RdvLocalReviewApi.reviewCacheKey(settings.connection, "");
+    const activeIssues = Object.entries(stored)
+      .filter(([key, item]) => key.startsWith(prefix) && item.issueKey && shouldPollStatus(item.status))
+      .map(([, item]) => item.issueKey);
+    if (activeIssues.length) {
+      const client = statusClient(settings);
+      await Promise.allSettled(activeIssues.map((issueKey) => refreshIssueStatus(issueKey, client)));
+    }
     await updateActiveActionIcon().catch(() => null);
   });
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area === "local" && (changes.serviceUrl || changes.servicePort || changes.serviceConnectionId)) {
+      void updateActiveActionIcon().catch(() => null);
+    }
+  });
   if (chrome.tabs) {
-    chrome.tabs.onActivated.addListener(() => {
-      updateActiveActionIcon().catch(() => null);
+    chrome.tabs.onActivated.addListener(({ tabId }) => {
+      updateActiveActionIcon(tabId).catch(() => null);
     });
-    chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       if (changeInfo.status === "complete" || changeInfo.url) {
-        updateActiveActionIcon().catch(() => null);
+        updateActiveActionIcon(changeInfo.url ? tabId : undefined).catch(() => null);
       }
     });
   }

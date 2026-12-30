@@ -91,19 +91,6 @@ def load_mcp_registry(path: Path) -> tuple[McpServerEntry, ...]:
     return tuple(entries)
 
 
-def cursor_mcp_entry(server: McpServerEntry) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "url": _resolve_url_env(server.url, server.server_id),
-        "headers": {
-            name: _convert_cursor_env_placeholders(value)
-            for name, value in server.headers.items()
-        },
-    }
-    if server.connection_id is not None:
-        entry["connection_id"] = server.connection_id
-    return entry
-
-
 def opencode_mcp_entry(server: McpServerEntry) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "type": "remote",
@@ -113,23 +100,6 @@ def opencode_mcp_entry(server: McpServerEntry) -> dict[str, Any]:
     }
     if is_bearer_authorization(server.headers.get("Authorization")):
         entry["oauth"] = False
-    return entry
-
-
-def codex_mcp_entry(server: McpServerEntry) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "enabled": True,
-        "url": _resolve_url_env(server.url, server.server_id),
-    }
-    bearer_env = parse_bearer_env_token(server.headers.get("Authorization"))
-    http_headers: dict[str, str] = {}
-    for name, value in server.headers.items():
-        if name == "Authorization" and bearer_env is not None:
-            entry["bearer_token_env_var"] = bearer_env.env_var
-            continue
-        http_headers[name] = value
-    if http_headers:
-        entry["http_headers"] = http_headers
     return entry
 
 
@@ -174,10 +144,6 @@ def _resolve_url_env(url: str, server_id: str) -> str:
         return value
 
     return _ENV_PLACEHOLDER_RE.sub(_resolve, url)
-
-
-def _convert_cursor_env_placeholders(value: str) -> str:
-    return _ENV_PLACEHOLDER_RE.sub(lambda match: f"${{env:{match.group(1)}}}", value)
 
 
 def _read_text_required(path: Path) -> str:

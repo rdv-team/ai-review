@@ -1,4 +1,4 @@
-"""OpenCode generation contracts and visible interactive discussion launch."""
+"""OpenCode v2 CLI contracts for automated reviews."""
 from __future__ import annotations
 
 import json
@@ -9,11 +9,10 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 
+CLI_VERSION = "v2"
 REVIEW_PROMPT = "Вызови task-local skill review-start-task и выполни ревью задачи."
-CLI_TIMEOUT = 15
 
 
 def format_log_event(event: dict) -> str:
@@ -67,52 +66,35 @@ def _log_value(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
-def _generation(cli_version: str) -> str:
-    if cli_version not in {"v1", "v2"}:
-        raise ValueError("OpenCode CLI generation must be v1 or v2.")
-    return cli_version
-
-
-def validate_version(output: str, cli_version: str = "v2") -> str:
-    """Validate the configured generation; version detection never selects it."""
-    _generation(cli_version)
+def validate_version(output: str) -> str:
     match = re.search(r"(?im)^\s*(?:opencode\s+)?v?(\d+)\.\d+\.\d+(?:[-+][\w.-]+)?\s*$", output)
     if not match:
         raise ValueError("OpenCode: не удалось распознать версию CLI.")
     actual = match.group(0).strip()
-    if int(match.group(1)) != int(cli_version[1:]):
-        raise ValueError(f"OpenCode {actual} не соответствует режиму {cli_version}. "
-                         "Укажите соответствующий executable или измените opencodeCliVersion и перезапустите сервис.")
+    if f"v{match.group(1)}" != CLI_VERSION:
+        raise ValueError(f"Обнаружена версия {actual}. Для ревью требуется OpenCode {CLI_VERSION}. "
+                         "Установите её или укажите путь к ней через --opencode-bin.")
     return actual
 
 
-def required_run_flags(cli_version: str = "v2", model: str = "") -> tuple[str, ...]:
-    flags = ("--standalone", "--auto", "--format") if _generation(cli_version) == "v2" else ("--command", "--dir")
+def required_run_flags(model: str = "") -> tuple[str, ...]:
+    flags = ("--standalone", "--auto", "--format")
     return flags + (("--model",) if model else ())
 
 
-def headless_argv(executable: str, task_dir: Path, model: str = "", *,
-                  cli_version: str = "v2", auto_flag: str = "--auto") -> list[str]:
-    if _generation(cli_version) == "v2":
-        argv = [executable, "run", "--standalone", "--auto", "--format", "json"]
-    else:
-        argv = [executable, "run", "--dir", str(task_dir), "--command", "review-start-task", auto_flag]
+def headless_argv(executable: str, *, model: str = "") -> list[str]:
+    argv = [executable, "run", "--standalone", "--auto", "--format", "json"]
     if model:
         argv.extend(["--model", model])
-    if cli_version == "v2":
-        argv.append(REVIEW_PROMPT)
+    argv.append(REVIEW_PROMPT)
     return argv
 
 
-def auth_argv(executable: str, cli_version: str = "v2") -> list[str]:
-    argv = [executable, "auth", "list"]
-    return argv + (["--standalone", "--format", "json"] if _generation(cli_version) == "v2" else [])
+def auth_argv(executable: str) -> list[str]:
+    return [executable, "auth", "list", "--standalone", "--format", "json"]
 
 
-def has_auth(output: str, cli_version: str = "v2") -> bool:
-    if _generation(cli_version) == "v1":
-        counts = re.findall(r"(?i)(\d+)\s+credentials", output)
-        return bool(counts and int(counts[-1]) > 0)
+def has_auth(output: str) -> bool:
     try:
         integrations = json.loads(output)
     except (ValueError, TypeError) as exc:
@@ -144,50 +126,6 @@ def has_auth(output: str, cli_version: str = "v2") -> bool:
     return found
 
 
-class OpenCodeLaunchError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def discussion_argv(executable: str, task_dir: Path, model: str, context_path: Path, *,
-                    cli_version: str = "v2", session_id: str = "") -> list[str]:
-    relative = context_path.resolve().relative_to(task_dir.resolve()).as_posix()
-    argv = [executable, str(task_dir.resolve()), "--prompt",
-            f"Вызови skill review-discuss. Контекст: {relative}."]
-    if _generation(cli_version) == "v2":
-        if not session_id:
-            raise OpenCodeLaunchError("opencode_open_failed", "OpenCode не вернул ID новой сессии.")
-        argv.extend(["--session", session_id])
-    elif model:
-        argv.extend(["--model", model])
-    return argv
-
-
-def launch_discussion(executable: str, task_dir: Path, model: str, context_path: Path, *,
-                      cli_version: str = "v2",
-                      process_factory: Callable = subprocess.Popen,
-                      platform: str = sys.platform) -> None:
-    if platform != "win32":
-        raise OpenCodeLaunchError("opencode_unavailable",
-                                 "Автоматическое открытие терминала поддерживается только в Windows.")
-    if not Path(executable).is_file():
-        raise OpenCodeLaunchError("opencode_unavailable", "OpenCode executable недоступен.")
-    task_dir = task_dir.resolve()
-    if not task_dir.is_dir() or not context_path.is_file():
-        raise OpenCodeLaunchError("opencode_unavailable", "Каталог задачи или контекст недоступен.")
-    interpreter = Path(sys.executable)
-    if interpreter.name.lower() == "pythonw.exe":
-        interpreter = interpreter.with_name("python.exe")
-    argv = [str(interpreter), str(Path(__file__).with_name("opencode_bootstrap.py")),
-            executable, str(task_dir), model, str(context_path.resolve()), _generation(cli_version)]
-    try:
-        process_factory(argv, cwd=task_dir, creationflags=0x00000010)  # CREATE_NEW_CONSOLE
-    except OSError as exc:
-        raise OpenCodeLaunchError("opencode_open_failed",
-                                 f"Не удалось открыть терминал OpenCode: {exc}") from exc
-
-
 _CMD_META = re.compile(r'([()\[\]%!^"`<>&|;, *?])')
 
 
@@ -210,16 +148,11 @@ def _process_argv(argv: list[str]) -> list[str] | str:
     return argv
 
 
-def _interactive_run(argv: list[str], task_dir: Path) -> int:
-    return subprocess.call(_process_argv(argv), cwd=task_dir)
-
-
-def _bounded_run(argv: list[str], *, task_dir: Path | None = None,
-                 timeout: float = CLI_TIMEOUT) -> subprocess.CompletedProcess:
+def _bounded_run(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess:
     # Files avoid an inherited pipe keeping communicate() alive after a shim
     # exits. This also bounds failures of the best-effort process cleanup.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        process = subprocess.Popen(_process_argv(argv), cwd=task_dir, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen(_process_argv(argv), stdin=subprocess.DEVNULL,
                                    stdout=stdout, stderr=stderr)
         try:
             process.communicate(timeout=timeout)
@@ -267,92 +200,19 @@ for ($index = $owned.Count - 1; $index -ge 0; $index--) {{
         pass
 
 
-def check_version(executable: str, cli_version: str = "v2", *, timeout: float = CLI_TIMEOUT) -> str:
-    try:
-        result = _bounded_run([executable, "--version"], timeout=timeout)
-        if result.returncode:
-            raise ValueError("OpenCode: команда --version завершилась ошибкой.")
-        return validate_version(result.stdout, cli_version)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise OpenCodeLaunchError("opencode_unavailable", str(exc)) from exc
-
-
 def session_model(executable: str, session_id: str) -> str:
     """Read the actual assistant model without a prompt or default lookup."""
     try:
-        result = _bounded_run([executable, "api", "session.message.list", "--param", f"sessionID={session_id}",
-                               "--param", "type=assistant", "--param", "limit=1"],
+        result = _bounded_run([executable, "api", "session.message.list", "--standalone",
+                               "--param", f"sessionID={session_id}", "--param", "type=assistant", "--param", "limit=1"],
                               timeout=2)
+        if result.returncode:
+            return f"не определена (код выхода OpenCode {result.returncode})"
         model = json.loads(result.stdout)["data"][0]["model"]
         return f"{model['providerID']}/{model['id']}" + (f"#{model['variant']}" if model.get("variant") else "")
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
-        return "не определена"
-
-
-def _api(executable: str, operation: str, task_dir: Path, *, data: dict | None = None) -> dict:
-    argv = [executable, "api", operation]
-    if data is None:
-        argv.extend(["--param", f"location[directory]={task_dir}"])
-    else:
-        argv.extend(["--data", json.dumps(data, ensure_ascii=False, separators=(",", ":"))])
-    try:
-        result = _bounded_run(argv, task_dir=task_dir)
-        if result.returncode:
-            raise ValueError(f"OpenCode {operation}: {result.stderr.strip()[:1000] or 'CLI returned an error'}")
-        response = json.loads(result.stdout)
-        if not isinstance(response, dict):
-            raise ValueError("Expected a JSON object")
-        return response
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise OpenCodeLaunchError("opencode_open_failed", f"OpenCode {operation}: {exc}") from exc
-
-
-def _model_ref(model: str) -> dict[str, str]:
-    provider, sep, tail = model.partition("/")
-    model_id, variant_sep, variant = tail.partition("#")
-    if not sep or not provider or "#" in provider or not model_id or (variant_sep and (not variant or "#" in variant)):
-        raise OpenCodeLaunchError("opencode_open_failed", f"Некорректная модель OpenCode: {model}")
-    ref = {"providerID": provider, "id": model_id}
-    if variant_sep:
-        ref["variant"] = variant
-    return ref
-
-
-def _same_directory(location: object, task_dir: Path) -> bool:
-    return (isinstance(location, dict) and isinstance(location.get("directory"), str)
-            and Path(location["directory"]).resolve() == task_dir)
-
-
-def _catalog_match(item: object, ref: dict[str, str]) -> bool:
-    if (not isinstance(item, dict) or item.get("providerID") != ref["providerID"]
-            or item.get("id") != ref["id"] or item.get("enabled") is not True):
-        return False
-    if "variant" not in ref:
-        return True
-    variants = item.get("variants")
-    return isinstance(variants, list) and any(isinstance(v, dict) and v.get("id") == ref["variant"] for v in variants)
-
-
-def prepare_discussion_argv(executable: str, task_dir: Path, model: str, context_path: Path, *,
-                            cli_version: str = "v2") -> list[str]:
-    """Prepare a fresh v2 session before its first prompt; v1 launches directly."""
-    task_dir = task_dir.resolve()
-    if _generation(cli_version) == "v1":
-        return discussion_argv(executable, task_dir, model, context_path, cli_version=cli_version)
-    payload: dict = {"location": {"directory": str(task_dir)}}
-    if model:
-        ref = _model_ref(model)
-        catalog = _api(executable, "model.list", task_dir)
-        available = catalog.get("data")
-        if not _same_directory(catalog.get("location"), task_dir) or not isinstance(available, list):
-            raise OpenCodeLaunchError("opencode_open_failed", "OpenCode model.list вернул некорректный каталог.")
-        if not any(_catalog_match(item, ref) for item in available):
-            raise OpenCodeLaunchError("opencode_open_failed", f"Выбранная модель OpenCode недоступна: {model}")
-        payload["model"] = ref
-    session = _api(executable, "session.create", task_dir, data=payload).get("data")
-    if (not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"].strip()
-            or session.get("parentID") is not None or not _same_directory(session.get("location"), task_dir)
-            or (model and (not isinstance(session.get("model"), dict)
-                           or any(session["model"].get(key) != value for key, value in payload["model"].items())))):
-        raise OpenCodeLaunchError("opencode_open_failed", "OpenCode session.create вернул несовместимую сессию.")
-    return discussion_argv(executable, task_dir, model, context_path, cli_version=cli_version, session_id=session["id"])
+    except subprocess.TimeoutExpired as exc:
+        return f"не определена (таймаут {exc.timeout} с)"
+    except IndexError:
+        return "не определена (нет сообщений ассистента)"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        return f"не определена ({type(exc).__name__})"

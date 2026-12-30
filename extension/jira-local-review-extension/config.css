@@ -19,6 +19,10 @@ body { margin: 0; }
   margin: 48px auto;
 }
 
+.service-page { font-size: 15px; }
+.service-page .message { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
+.service-page .field small { font-size: 14px; line-height: 1.45; }
+
 .page-header {
   padding: 28px 32px;
   border-radius: 16px 16px 0 0;
@@ -68,7 +72,7 @@ input, textarea, select {
   font: inherit;
 }
 textarea { resize: vertical; font-family: "Cascadia Code", Consolas, monospace; line-height: 1.45; }
-input:focus, textarea:focus, select:focus { outline: 3px solid rgba(0, 190, 228, .22); border-color: var(--brand-cyan); }
+input:focus, textarea:focus { outline: 3px solid rgba(0, 190, 228, .22); border-color: var(--brand-cyan); }
 
 .mcp-toggle { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; cursor: pointer; }
 .mcp-toggle input {
@@ -98,6 +102,35 @@ button:hover:not(:disabled) { background: var(--brand-navy); border-color: var(-
 button.secondary { background: #fff; color: var(--brand-blue); }
 button.secondary:hover:not(:disabled) { background: #e9faff; border-color: var(--brand-cyan); }
 button:disabled { cursor: wait; opacity: .65; }
+
+.users-panel { overflow-wrap: anywhere; }
+#tokenDialog {
+  padding: 24px 32px;
+  background: white;
+  color: var(--brand-navy);
+  border: 1px solid #b8d9e1;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.users-panel p { color: var(--brand-blue); line-height: 1.5; }
+#userControls { min-width: 0; padding: 0; margin: 0; border: 0; }
+#userForm { background: #f4fbfd; padding: 16px; border-radius: 10px; margin-bottom: 16px; }
+#userList > div {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0;
+  border-top: 1px solid #d5e9ef;
+}
+#userList small { display: block; margin-top: 5px; color: var(--brand-blue); }
+#userProjects, .users-panel .actions, #tokenDialog .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+#userProjects input { width: auto; margin-right: 6px; accent-color: var(--brand-blue); }
+#tokenDialog { width: min(520px, 94vw); margin: auto; }
+#tokenDialog::backdrop { background: rgba(1, 63, 83, .55); }
+#tokenDialog h2 { margin: 0; }
+#issuedToken { display: block; padding: 14px; margin: 20px 0; background: #e9faff; user-select: all; }
+#ownTokenNotice { padding: 12px; background: #fff9dc; }
 
 @media (max-width: 620px) {
   .config-page { width: 100%; margin: 0; }

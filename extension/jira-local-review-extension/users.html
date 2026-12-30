@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Пользователи · RDV AIR</title>
+    <link rel="stylesheet" href="config.css">
+  </head>
+  <body>
+    <main class="config-page service-page">
+      <header class="page-header">
+        <div>
+          <div class="eyebrow">RDV AIR</div>
+          <h1>Пользователи</h1>
+          <p>Доступ ко всему сервису</p>
+        </div>
+      </header>
+      <section id="pageMessage" class="message loading" role="status">Проверка доступа…</section>
+      <section id="usersPanel" class="config-form users-panel" hidden>
+        <fieldset id="userControls">
+          <div class="actions">
+            <button type="button" id="addUser" disabled>Добавить</button>
+            <button type="button" id="refreshUsers" class="secondary">Обновить список</button>
+          </div>
+          <p id="userStatus" role="status"></p>
+          <form id="userForm" autocomplete="off" hidden>
+            <div class="field-grid">
+              <label class="field"><span>Имя</span><input id="userName" required></label>
+              <label class="field"><span>Роль</span><select id="userRole"></select></label>
+            </div>
+            <label class="mcp-toggle"><input type="checkbox" id="userActive">Активен</label>
+            <p id="allProjects">Все проекты</p>
+            <div id="projectChoices" class="field">
+              <span>Проекты</span>
+              <div id="userProjects"></div>
+              <small>Без выбранных проектов доступ к задачам закрыт.</small>
+            </div>
+            <div class="actions">
+              <button type="submit">Сохранить</button>
+              <button type="button" class="secondary" id="cancelUser">Отмена</button>
+              <button type="button" class="secondary" id="rotateToken" hidden>Сгенерировать токен</button>
+            </div>
+          </form>
+          <div id="userList"></div>
+        </fieldset>
+      </section>
+      <dialog id="tokenDialog" aria-labelledby="tokenTitle">
+        <h2 id="tokenTitle">Новый токен</h2>
+        <p id="tokenOwner"></p>
+        <p>Токен виден только сейчас. Скопируйте его до закрытия окна и передайте владельцу по защищённому каналу.</p>
+        <p id="ownTokenNotice" hidden>Сохраните новый токен в разделе «Сервис» → «Подключение».</p>
+        <code id="issuedToken"></code>
+        <div class="actions">
+          <button type="button" id="copyToken" autofocus>Копировать</button>
+          <button type="button" id="closeToken" class="secondary">ОК</button>
+          <span id="copyStatus" role="status"></span>
+        </div>
+      </dialog>
+    </main>
+    <script src="api.js"></script>
+    <script src="users.js"></script>
+  </body>
+</html>

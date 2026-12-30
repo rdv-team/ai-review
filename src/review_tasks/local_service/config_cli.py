@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any
+
+from review_tasks.integrations.opencode import CLI_VERSION
 
 from .contracts import ApiError
 from .service_config import (
@@ -19,13 +22,9 @@ from .service_config import (
 _CONFIG_WRITE_FLAGS: tuple[tuple[str, str, str], ...] = (
     ("--host", "host", "host"),
     ("--port", "port", "port"),
-    ("--token", "token", "token"),
-    ("--codex-bin", "codex_bin", "codexBin"),
-    ("--cursor-bin", "cursor_bin", "cursorBin"),
+    ("--users-file", "users_file", "usersFile"),
     ("--opencode-bin", "opencode_bin", "opencodeBin"),
     ("--opencode-cli-version", "opencode_cli_version", "opencodeCliVersion"),
-    ("--cursor-model", "cursor_model", "cursorModel"),
-    ("--log-file", "log_file", "logFile"),
     ("--max-concurrent-reviews", "max_concurrent_reviews", "maxConcurrentReviews"),
     ("--drain-timeout-sec", "drain_timeout_sec", "drainTimeoutSec"),
     ("--config-watch-interval-sec", "config_watch_interval_sec", "configWatchIntervalSec"),
@@ -34,13 +33,9 @@ _CONFIG_WRITE_FLAGS: tuple[tuple[str, str, str], ...] = (
 _SHOW_FIELDS: tuple[str, ...] = (
     "host",
     "port",
-    "token",
-    "codex_bin",
-    "cursor_bin",
+    "users_file",
     "opencode_bin",
     "opencode_cli_version",
-    "cursor_model",
-    "log_file",
     "max_concurrent_reviews",
     "drain_timeout_sec",
     "auto_reload",
@@ -49,26 +44,32 @@ _SHOW_FIELDS: tuple[str, ...] = (
 )
 
 
+class ServiceArgumentParser(argparse.ArgumentParser):
+    def parse_args(
+        self, args: list[str] | None = None, namespace: argparse.Namespace | None = None,
+    ) -> argparse.Namespace:
+        # argparse echoes unknown arguments (including legacy credentials).
+        if cli_flag_provided(sys.argv[1:] if args is None else args, "--token"):
+            self.error("Параметр --token больше не поддерживается. Укажите usersFile в service.json.")
+        return super().parse_args(args, namespace)
+
+
 def build_config_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = ServiceArgumentParser(
         prog="review-tasks local-service config",
         description="Записать или показать operational config (service.json) без запуска сервиса.",
         allow_abbrev=False,
     )
     parser.add_argument("--config", default=None, help="Path to service.json operational config.")
     parser.add_argument("--service-root", default=None, help="Directory for service job index and logs.")
-    parser.add_argument("--host", default=None, help="Loopback host.")
+    parser.add_argument("--host", default=None, help="IPv4-адрес привязки или localhost.")
     parser.add_argument("--port", type=int, default=None, help="Port.")
-    parser.add_argument("--token", default=None, help="Trusted extension token.")
-    parser.add_argument("--codex-bin", default=None, help="Path to Codex CLI binary.")
-    parser.add_argument("--cursor-bin", default=None, help="Path to Cursor Agent CLI binary.")
+    parser.add_argument("--users-file", help="Файл пользователей. Относительный путь отсчитывается от каталога service.json.")
     parser.add_argument("--opencode-bin", default=None, help="Path to OpenCode CLI binary.")
     parser.add_argument(
-        "--opencode-cli-version", choices=("v1", "v2"), default=None,
-        help="OpenCode CLI generation (default: v2); requires service restart.",
+        "--opencode-cli-version", choices=(CLI_VERSION,), default=None,
+        help="Обновить настройку прежней версии OpenCode в service.json. Поддерживается только v2.",
     )
-    parser.add_argument("--cursor-model", default=None, help="Cursor Agent model name.")
-    parser.add_argument("--log-file", default=None, help="Path to plain-text service event log file.")
     parser.add_argument("--max-concurrent-reviews", type=int, default=None, help="Max concurrent review jobs.")
     parser.add_argument(
         "--drain-timeout-sec",
@@ -130,8 +131,6 @@ def _provided_config_updates(argv: list[str], args: argparse.Namespace) -> dict[
 
 
 def _format_config_value(field: str, value: Any) -> str:
-    if field == "token" and value:
-        return "***"
     if isinstance(value, Path):
         return str(value)
     if value is None:
@@ -195,8 +194,8 @@ def run_local_service_config(argv: list[str]) -> int:
 
 def _write_service_config(argv: list[str], args: argparse.Namespace) -> int:
     path = _resolve_config_path(args)
-    existing = load_service_config(path)
     provided = _provided_config_updates(argv, args)
+    existing = load_service_config(path, upgrade_opencode=provided.get("opencodeCliVersion") == CLI_VERSION)
     if not provided:
         print("local-service config error: no config fields provided; use flags or --show.", flush=True)
         return 1

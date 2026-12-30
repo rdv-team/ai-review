@@ -10,7 +10,7 @@ ExecStart=/usr/local/bin/review-tasks local-service
 Restart=on-failure
 RestartSec=5
 # Operational settings are read from ~/.review-tasks/local-service/service.json
-# Environment=REVIEW_TASKS_SERVICE_TOKEN=...
+# Set usersFile in service.json before starting the service.
 
 [Install]
 WantedBy=multi-user.target

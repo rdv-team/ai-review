@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ход выполнения · RDV AIR</title>
+    <link rel="stylesheet" href="agent-log.css">
+  </head>
+  <body>
+    <header>
+      <img src="icons/rdv-swift.svg" alt="" width="44" height="40">
+      <strong>RDV <em>AIR</em></strong>
+      <h1>Ход выполнения</h1>
+      <span id="issue" hidden></span>
+      <button id="refresh" type="button" disabled>Обновить</button>
+    </header>
+    <main>
+      <p id="message" role="status">Загружаем журнал…</p>
+      <pre id="content" tabindex="0" aria-label="Журнал агента" hidden></pre>
+    </main>
+    <script src="api.js"></script>
+    <script src="artifact-page-utils.js"></script>
+    <script src="agent-log.js"></script>
+  </body>
+</html>

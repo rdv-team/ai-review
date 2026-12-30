@@ -4,8 +4,8 @@
   const STORAGE_KEY = "rdv:commit-selection";
   const SHA = /^[a-f0-9]{40}$/i;
 
-  function fail(code) {
-    const error = new Error(code);
+  function fail(code, message = code) {
+    const error = new Error(message);
     error.code = code;
     throw error;
   }
@@ -67,15 +67,31 @@
         return null;
       }
       if (command === "consume" && (!draft || draft.draftId !== input.draftId)) return null;
-      if (command === "activate") {
+      const stale = !draft || retired.has(draft.draftId) || draft.draftId !== input.draftId;
+      if (command === "activate" || command === "restore") {
         if (!input.context || !root.RdvIssue.ISSUE_RE.test(input.context.issueKey || "")) fail("invalid_issue_key");
+        if (input.draftId != null && stale) fail("stale_draft");
+        if (command === "restore") {
+          const { context, snapshot } = input;
+          if (draft && !retired.has(draft.draftId)) {
+            // Two panels can open the same source before either has a draft.
+            if (!snapshot && identity(draft.context) === identity(context)) return draft;
+            if (draft.draftId !== snapshot?.draftId) fail("stale_draft");
+            if (!input.usePanelSource && draft.context.issueKey === context.issueKey && draft.context.service === context.service &&
+                identity(draft.context.config) === identity(context.config)) return draft;
+            if (draft.revision !== snapshot.revision && identity(draft.context) !== identity(context)) fail("stale_draft");
+          } else if (snapshot && snapshot.issueKey === context.issueKey) {
+            // Navigation can clear the previous issue, but a consumed draft stays retired.
+            fail("stale_draft");
+          }
+        }
         if (!draft || retired.has(draft.draftId) || identity(draft.context) !== identity(input.context)) {
           draft = { draftId: makeId(), revision: 0, context: input.context, boundaries: [] };
           await storage.set({ [STORAGE_KEY]: draft });
         }
         return draft;
       }
-      if (!draft || retired.has(draft.draftId) || draft.draftId !== input.draftId) fail("stale_draft");
+      if (stale) fail("stale_draft");
       if (command === "read") return draft;
       if (command === "consume") {
         retired.add(draft.draftId);
@@ -97,7 +113,7 @@
 
   async function request(runtime, command, input = {}) {
     const response = await runtime.sendMessage({ type: "commitSelection", command, ...input });
-    if (!response || !response.ok) fail(response && response.error || "storage_unavailable");
+    if (!response?.ok) fail(response?.error || "storage_unavailable", response?.message);
     return response.draft;
   }
 

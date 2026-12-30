@@ -17,8 +17,6 @@ from .gitlab import (
 
 ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 SAFE_INDEX_RE = re.compile(r"[^A-Za-z0-9_.-]+")
-ALLOWED_IDES = {"codex", "cursor", "opencode"}
-ALLOWED_IDES_TEXT = "codex, cursor or opencode"
 
 ALLOWED_REVIEW_FIELDS = {
     "issueKey",
@@ -45,7 +43,8 @@ ALLOWED_INIT_FIELDS = {
     "configPath",
     "afterCommits",
 }
-ALLOWED_RUNNER_FIELDS = {"mode", "codexPrompt"}
+CLIENT_INIT_FIELDS = ALLOWED_INIT_FIELDS - {"repoPath", "reviewsRoot", "configPath", "branch", "remote"}
+ALLOWED_RUNNER_FIELDS = {"mode"}
 ALLOWED_JIRA_FIELDS = {"url", "title", "description", "comments"}
 FORBIDDEN_FIELD_NAMES = {
     "prompt",
@@ -180,15 +179,16 @@ def package_version() -> str:
     try:
         return version("review-tasks")
     except PackageNotFoundError:
-        return "2.0.0"
+        return "3.0.0"
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    # Reviews can finish within the same second. Keep their order in the job history.
+    return datetime.now(timezone.utc).astimezone().isoformat()
 
 
 def parse_iso(value: str | None) -> datetime | None:
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -303,11 +303,16 @@ def parse_gitlab_mr_url(value: str) -> tuple[str, int] | None:
     return parsed.project_path, parsed.mr_id
 
 
-def normalize_init_fields(value: Any) -> dict[str, Any]:
+def normalize_init_fields(
+    value: Any, *, project_only: bool = True, candidates: bool = False,
+) -> dict[str, Any]:
     if value is None:
         return {}
     payload = require_object(value)
-    reject_forbidden_fields(payload, ALLOWED_INIT_FIELDS, path="init")
+    allowed = CLIENT_INIT_FIELDS if project_only else ALLOWED_INIT_FIELDS
+    if candidates:
+        allowed = allowed - {"afterCommits", "mrFromTasks", "reviewsRoot"}
+    reject_forbidden_fields(payload, allowed, path="init")
     result: dict[str, Any] = {}
     repo_path = normalize_repo_path_text(payload.get("repoPath"), field="init.repoPath")
     if repo_path is not None:
@@ -393,33 +398,43 @@ def normalize_init_fields(value: Any) -> dict[str, Any]:
     return result
 
 
-def normalize_commit_candidates_request(value: Any) -> dict[str, Any]:
+def normalize_commit_candidates_request(
+    value: Any, *, project_only: bool = True,
+) -> dict[str, Any]:
     payload = require_object(value)
     reject_forbidden_fields(payload, {"issueKey", "init", "refresh"}, path="$")
     refresh = payload.get("refresh", True)
     if not isinstance(refresh, bool):
         raise ApiError("invalid_request", "refresh must be boolean.")
-    init = payload.get("init")
-    if init is not None:
-        reject_forbidden_fields(require_object(init), ALLOWED_INIT_FIELDS - {"afterCommits", "mrFromTasks", "reviewsRoot"}, path="init")
+    init = normalize_init_fields(payload.get("init"), project_only=project_only, candidates=True)
     issue_key = normalize_issue_key(payload.get("issueKey"))
     return {"issueKey": issue_key, "projectKey": normalize_project_key(None, issue_key),
-            "init": normalize_init_fields(init), "refresh": refresh}
+            "init": init, "refresh": refresh}
 
 
-def normalize_runner_fields(value: Any, *, ide: str) -> dict[str, Any]:
-    del ide
+def normalize_runner_fields(value: Any) -> dict[str, Any]:
     if value is None:
-        return {"mode": "headless", "codexPrompt": "review-start-task"}
+        return {"mode": "headless"}
     payload = require_object(value)
     reject_forbidden_fields(payload, ALLOWED_RUNNER_FIELDS, path="runner")
     mode = payload.get("mode", "headless")
-    if mode not in ("headless", "handoff"):
-        raise ApiError("invalid_request", "runner.mode must be headless or handoff.")
-    prompt = payload.get("codexPrompt")
-    if prompt is not None and prompt not in ("review-start-task", "/review-start-task"):
-        raise ApiError("unsupported_field", "runner.codexPrompt cannot be arbitrary.")
-    return {"mode": mode, "codexPrompt": "review-start-task"}
+    if mode != "headless":
+        raise ApiError("invalid_request", "Сервис поддерживает только автоматическое ревью (headless).")
+    return {"mode": mode}
+
+
+def identifies_opencode(request: Any) -> bool:
+    return isinstance(request, dict) and request.get("ide") == "opencode"
+
+
+def has_runnable_opencode_context(request: Any) -> bool:
+    if not identifies_opencode(request):
+        return False
+    try:
+        normalize_runner_fields(request.get("runner"))
+    except ApiError:
+        return False
+    return True
 
 
 def normalize_jira_fields(value: Any) -> dict[str, Any]:
@@ -443,22 +458,24 @@ def normalize_jira_fields(value: Any) -> dict[str, Any]:
     return result
 
 
-def normalize_review_request(value: Any) -> dict[str, Any]:
+def normalize_review_request(value: Any, *, project_only: bool = True) -> dict[str, Any]:
     payload = require_object(value)
     reject_forbidden_fields(payload, ALLOWED_REVIEW_FIELDS, path="$")
     issue_key = normalize_issue_key(payload.get("issueKey"))
     project_key = normalize_project_key(payload.get("projectKey"), issue_key)
-    ide = payload.get("ide", "codex")
-    if ide not in ALLOWED_IDES:
-        raise ApiError("invalid_request", f"ide must be {ALLOWED_IDES_TEXT}.")
+    if project_only and project_key != prefix_config.extract_prefix(issue_key):
+        raise ApiError("invalid_project_key", "projectKey must match the issue prefix.")
+    ide = payload.get("ide", "opencode")
+    if ide != "opencode":
+        raise ApiError("invalid_request", "ide must be opencode.")
     result = {
         "issueKey": issue_key,
         "projectKey": project_key,
         "ide": ide,
         "timeoutSec": normalize_timeout(payload.get("timeoutSec")),
         "force": normalize_bool(payload.get("force"), field="force"),
-        "init": normalize_init_fields(payload.get("init")),
-        "runner": normalize_runner_fields(payload.get("runner"), ide=ide),
+        "init": normalize_init_fields(payload.get("init"), project_only=project_only),
+        "runner": normalize_runner_fields(payload.get("runner")),
         "jira": normalize_jira_fields(payload.get("jira")),
     }
     if "userInstruction" in payload:
@@ -510,17 +527,23 @@ def normalize_prefix_payload(value: Any) -> dict[str, Any]:
         if not isinstance(item, str) or not item.strip():
             raise ApiError("invalid_prefix_config", f"{field} is required.")
         result[field] = item.strip()
+    validate_prefix_entry_ide(payload)
     if "ide" in payload:
-        ide = payload.get("ide")
-        if ide not in ALLOWED_IDES:
-            raise ApiError("invalid_prefix_config", f"ide must be {ALLOWED_IDES_TEXT}.")
-        result["ide"] = ide
+        result["ide"] = payload["ide"]
     if "timeoutSec" in payload:
         result["timeoutSec"] = normalize_timeout(payload.get("timeoutSec"))
     return result
 
 
+def validate_prefix_entry_ide(entry: dict[str, Any]) -> None:
+    try:
+        prefix_config.validate_entry_ide(entry)
+    except ValueError as exc:
+        raise ApiError("invalid_prefix_config", str(exc)) from exc
+
+
 def prefix_entry_to_api(prefix: str, entry: dict[str, Any]) -> dict[str, Any]:
+    validate_prefix_entry_ide(entry)
     repositories = prefix_config.entry_repositories(entry)
     api_entry: dict[str, Any] = {
         "prefix": prefix,
@@ -531,9 +554,8 @@ def prefix_entry_to_api(prefix: str, entry: dict[str, Any]) -> dict[str, Any]:
         "useMcp": entry.get("mcp_enabled", True),
         "opencodeModel": entry.get("opencode_model", ""),
     }
-    ide = entry.get("ide")
-    if ide in ALLOWED_IDES:
-        api_entry["ide"] = ide
+    if "ide" in entry:
+        api_entry["ide"] = entry["ide"]
     timeout_sec = entry.get("timeout_sec")
     if isinstance(timeout_sec, int) and not isinstance(timeout_sec, bool) and timeout_sec > 0:
         api_entry["timeoutSec"] = timeout_sec
@@ -548,11 +570,10 @@ def prefix_entry_from_api(config: dict[str, Any]) -> dict[str, Any]:
         "remote": config["remote"],
         "mcp_enabled": config.get("useMcp", True),
     }
-    ide = config.get("ide")
     if "opencodeModel" in config:
         entry["opencode_model"] = config["opencodeModel"]
-    if ide in ALLOWED_IDES:
-        entry["ide"] = ide
+    if "ide" in config:
+        entry["ide"] = config["ide"]
     if "timeoutSec" in config:
         entry["timeout_sec"] = normalize_timeout(config.get("timeoutSec"))
     return entry
@@ -615,7 +636,6 @@ def status_to_popup(status: dict[str, Any] | None, *, issue_key: str | None = No
             "summary": None,
             "tokenUsage": None,
             "warnings": [],
-            "manualCommand": None,
             "source": None,
             "afterCommits": [],
             "commitSelection": None,
@@ -651,7 +671,6 @@ def status_to_popup(status: dict[str, Any] | None, *, issue_key: str | None = No
         "summary": status.get("summary"),
         "tokenUsage": status.get("tokenUsage"),
         "warnings": status.get("warnings") if isinstance(status.get("warnings"), list) else [],
-        "manualCommand": status.get("manualCommand"),
         "source": status.get("source"),
         "afterCommits": status.get("afterCommits", []),
         "commitSelection": status.get("commitSelection"),

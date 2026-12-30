@@ -7,6 +7,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from review_tasks.integrations.opencode import CLI_VERSION
+
 from .contracts import ApiError
 from .gitlab import GitLabInstance, gitlab_instances_to_json, normalize_gitlab_instances
 from .storage import default_service_root, write_json
@@ -19,8 +21,11 @@ DEFAULT_MAX_CONCURRENT_REVIEWS = 2
 DEFAULT_DRAIN_TIMEOUT_SEC = 60
 DEFAULT_AUTO_RELOAD = True
 DEFAULT_CONFIG_WATCH_INTERVAL_SEC = 60
-DEFAULT_CURSOR_MODEL = "composer-2.5-fast"
-DEFAULT_OPENCODE_CLI_VERSION = "v2"
+
+OPTIONAL_CONFIG_FIELDS = {
+    "host", "port", "opencodeBin", "maxConcurrentReviews",
+    "drainTimeoutSec", "autoReload", "configWatchIntervalSec", "gitlabInstances",
+}
 
 
 class ConfigSource(str, Enum):
@@ -40,13 +45,8 @@ class ResolvedValue:
 class EffectiveServiceConfig:
     host: str
     port: int
-    token: str | None
-    codex_bin: str | None
-    cursor_bin: str | None
     opencode_bin: str | None
     opencode_cli_version: str
-    cursor_model: str | None
-    log_file: Path
     max_concurrent_reviews: int
     drain_timeout_sec: int
     auto_reload: bool
@@ -55,6 +55,8 @@ class EffectiveServiceConfig:
     service_root: Path
     config_path: Path
     field_sources: dict[str, ConfigSource]
+
+    users_file: Path | None = None
 
     def resolved_field(self, name: str) -> ResolvedValue:
         value = getattr(self, name)
@@ -66,12 +68,10 @@ class EffectiveServiceConfig:
 class CliServiceOverrides:
     host: str | None = None
     port: int | None = None
-    token: str | None = None
     service_root: Path | None = None
     config_path: Path | None = None
     max_concurrent_reviews: int | None = None
     drain_timeout_sec: int | None = None
-    log_file: str | None = None
 
 
 def resolve_service_config_path(
@@ -85,7 +85,7 @@ def resolve_service_config_path(
     return root / SERVICE_CONFIG_FILENAME
 
 
-def load_service_config(path: Path) -> dict[str, Any]:
+def load_service_config(path: Path, *, upgrade_opencode: bool = False) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
@@ -93,15 +93,17 @@ def load_service_config(path: Path) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         raise ApiError(
             "invalid_service_config",
-            f"Invalid JSON in service config: {path}",
+            f"Неверный JSON в service.json, строка {exc.lineno}, столбец {exc.colno}.",
             details={"path": str(path), "error": str(exc)},
         ) from exc
     if not isinstance(payload, dict):
         raise ApiError(
             "invalid_service_config",
-            f"Service config root must be a JSON object: {path}",
+            "В корне service.json ожидается объект JSON.",
             details={"path": str(path)},
         )
+    if upgrade_opencode and payload.get("opencodeCliVersion") == "v1":
+        payload["opencodeCliVersion"] = CLI_VERSION
     return normalize_service_config(payload)
 
 
@@ -112,7 +114,7 @@ def save_service_config(path: Path, config: dict[str, Any]) -> None:
 def normalize_service_config(config: dict[str, Any]) -> dict[str, Any]:
     normalized: dict[str, Any] = {}
     for key, value in config.items():
-        if value is None and key != "opencodeCliVersion":
+        if value is None and key in OPTIONAL_CONFIG_FIELDS:
             continue
         normalized[key] = _normalize_config_field(key, value)
     return normalized
@@ -120,8 +122,12 @@ def normalize_service_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_config_field(key: str, value: Any) -> Any:
     if key == "opencodeCliVersion":
-        if not isinstance(value, str) or value not in {"v1", "v2"}:
-            raise ApiError("invalid_service_config", "opencodeCliVersion must be v1 or v2.")
+        if value != CLI_VERSION:
+            raise ApiError(
+                "invalid_service_config",
+                f"Поддерживается только OpenCode {CLI_VERSION}. "
+                f"Удалите поле opencodeCliVersion из service.json или задайте ему значение «{CLI_VERSION}».",
+            )
         return value
     if key == "host":
         if not isinstance(value, str) or not value.strip():
@@ -129,11 +135,9 @@ def _normalize_config_field(key: str, value: Any) -> Any:
         return value.strip()
     if key == "port":
         return _normalize_positive_int(value, field="port", minimum=1, maximum=65535)
-    if key in {"token", "codexBin", "cursorBin", "opencodeBin", "cursorModel", "logFile"}:
+    if key in {"usersFile", "opencodeBin"}:
         if not isinstance(value, str) or not value.strip():
             raise ApiError("invalid_service_config", f"{key} must be a non-empty string.")
-        if key == "logFile":
-            return str(Path(value).expanduser())
         return value.strip()
     if key == "maxConcurrentReviews":
         return _normalize_positive_int(value, field="maxConcurrentReviews", minimum=1)
@@ -147,7 +151,10 @@ def _normalize_config_field(key: str, value: Any) -> Any:
         return _normalize_positive_int(value, field="configWatchIntervalSec", minimum=1)
     if key == "gitlabInstances":
         return gitlab_instances_to_json(normalize_gitlab_instances(value))
-    raise ApiError("invalid_service_config", f"Unsupported service config field: {key}.")
+    if key in {"token", "logFile"}:
+        raise ApiError("invalid_service_config", f"Удалите устаревшее поле {key} из service.json.")
+    # Field names are untrusted too. Only report known configuration keys.
+    raise ApiError("invalid_service_config", "В service.json обнаружено неподдерживаемое поле.")
 
 
 def _normalize_positive_int(
@@ -230,10 +237,6 @@ def _resolve_bool_field(
     return default, ConfigSource.DEFAULT
 
 
-def default_log_file(service_root: Path) -> Path:
-    return service_root / "logs" / "service.log"
-
-
 def resolve_effective_service_config(
     *,
     cli: CliServiceOverrides | None = None,
@@ -259,43 +262,11 @@ def resolve_effective_service_config(
         file_value=file_config.get("port"),
         default=DEFAULT_PORT,
     )
-    token, token_source = _resolve_string_field(
-        name="token",
-        cli_value=cli.token,
-        env_name="REVIEW_TASKS_SERVICE_TOKEN",
-        file_value=file_config.get("token"),
-    )
-    codex_bin, codex_source = _resolve_string_field(
-        name="codexBin",
-        cli_value=None,
-        env_name="REVIEW_TASKS_CODEX_BIN",
-        file_value=file_config.get("codexBin"),
-    )
-    cursor_bin, cursor_source = _resolve_string_field(
-        name="cursorBin",
-        cli_value=None,
-        env_name="REVIEW_TASKS_CURSOR_BIN",
-        file_value=file_config.get("cursorBin"),
-    )
     opencode_bin, opencode_source = _resolve_string_field(
         name="opencodeBin",
         cli_value=None,
         env_name="REVIEW_TASKS_OPENCODE_BIN",
         file_value=file_config.get("opencodeBin"),
-    )
-    cursor_model, cursor_model_source = _resolve_string_field(
-        name="cursorModel",
-        cli_value=None,
-        env_name="REVIEW_TASKS_CURSOR_MODEL",
-        file_value=file_config.get("cursorModel"),
-        default=DEFAULT_CURSOR_MODEL,
-    )
-    log_file_raw, log_file_source = _resolve_string_field(
-        name="logFile",
-        cli_value=cli.log_file,
-        env_name="REVIEW_TASKS_LOG_FILE",
-        file_value=file_config.get("logFile"),
-        default=str(default_log_file(service_root)),
     )
     max_concurrent, max_concurrent_source = _resolve_int_field(
         cli_value=cli.max_concurrent_reviews,
@@ -322,19 +293,15 @@ def resolve_effective_service_config(
     )
     gitlab_instances = normalize_gitlab_instances(file_config.get("gitlabInstances"))
     gitlab_instances_source = ConfigSource.FILE if "gitlabInstances" in file_config else ConfigSource.DEFAULT
-    opencode_cli_version = file_config.get("opencodeCliVersion", DEFAULT_OPENCODE_CLI_VERSION)
+    opencode_cli_version = file_config.get("opencodeCliVersion", CLI_VERSION)
     opencode_cli_version_source = ConfigSource.FILE if "opencodeCliVersion" in file_config else ConfigSource.DEFAULT
 
     return EffectiveServiceConfig(
         host=str(host),
         port=int(port),
-        token=token,
-        codex_bin=codex_bin,
-        cursor_bin=cursor_bin,
+        users_file=(config_path.parent / file_config["usersFile"]).absolute() if "usersFile" in file_config else None,
         opencode_bin=opencode_bin,
         opencode_cli_version=opencode_cli_version,
-        cursor_model=cursor_model,
-        log_file=Path(str(log_file_raw)).expanduser().resolve(),
         max_concurrent_reviews=int(max_concurrent),
         drain_timeout_sec=int(drain_timeout),
         auto_reload=bool(auto_reload),
@@ -345,13 +312,9 @@ def resolve_effective_service_config(
         field_sources={
             "host": host_source,
             "port": port_source,
-            "token": token_source,
-            "codex_bin": codex_source,
-            "cursor_bin": cursor_source,
+            "users_file": ConfigSource.FILE if "usersFile" in file_config else ConfigSource.DEFAULT,
             "opencode_bin": opencode_source,
             "opencode_cli_version": opencode_cli_version_source,
-            "cursor_model": cursor_model_source,
-            "log_file": log_file_source,
             "max_concurrent_reviews": max_concurrent_source,
             "drain_timeout_sec": drain_timeout_source,
             "auto_reload": auto_reload_source,
@@ -362,10 +325,7 @@ def resolve_effective_service_config(
 
 
 _SERVICE_MANAGED_ENV_VARS: tuple[tuple[str, str], ...] = (
-    ("REVIEW_TASKS_CODEX_BIN", "codex_bin"),
-    ("REVIEW_TASKS_CURSOR_BIN", "cursor_bin"),
     ("REVIEW_TASKS_OPENCODE_BIN", "opencode_bin"),
-    ("REVIEW_TASKS_CURSOR_MODEL", "cursor_model"),
 )
 
 _service_managed_env: dict[str, str] = {}
@@ -382,11 +342,13 @@ def apply_effective_config_env(config: EffectiveServiceConfig) -> None:
         _service_managed_env[env_name] = text
 
 
-def clear_service_managed_env_for_resolve() -> None:
+def clear_service_managed_env_for_resolve() -> dict[str, str]:
     """Drop env values this process injected so ``service.json`` can win on reload."""
-    for env_name in _service_managed_env:
-        if os.environ.get(env_name) == _service_managed_env.get(env_name):
-            os.environ.pop(env_name, None)
+    removed = {}
+    for env_name, injected_value in _service_managed_env.items():
+        if os.environ.get(env_name) == injected_value:
+            removed[env_name] = os.environ.pop(env_name)
+    return removed
 
 
 def cli_flag_provided(argv: list[str], flag: str) -> bool:
@@ -397,7 +359,6 @@ def cli_overrides_from_args(argv: list[str], args: Any) -> CliServiceOverrides:
     return CliServiceOverrides(
         host=args.host if cli_flag_provided(argv, "--host") else None,
         port=args.port if cli_flag_provided(argv, "--port") else None,
-        token=args.token if cli_flag_provided(argv, "--token") else None,
         service_root=Path(args.service_root).expanduser().resolve() if args.service_root else None,
         config_path=Path(args.config).expanduser().resolve() if args.config else None,
         max_concurrent_reviews=args.max_concurrent_reviews
@@ -406,5 +367,4 @@ def cli_overrides_from_args(argv: list[str], args: Any) -> CliServiceOverrides:
         drain_timeout_sec=args.drain_timeout_sec
         if cli_flag_provided(argv, "--drain-timeout-sec")
         else None,
-        log_file=args.log_file if cli_flag_provided(argv, "--log-file") else None,
     )

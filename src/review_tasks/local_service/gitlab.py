@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from review_tasks.integrations.gitlab_links import normalize_git_remote_project_url, resolve_git_remote_project_url
+
+
 @dataclass(frozen=True)
 class GitLabInstance:
     id: str
@@ -330,6 +333,22 @@ def resolve_git_remote(
         remote_url=remote_url,
         resolution=parse_gitlab_remote(remote_url, instances),
     )
+
+
+def repository_id(repo: Path, remote: str, instances: tuple[GitLabInstance, ...]) -> str | None:
+    """Identify a clone independently of its local directory and credentials."""
+    if not instances:
+        return resolve_git_remote_project_url(repo, remote)
+    try:
+        lookup = resolve_git_remote(repo, remote, instances)
+    except ValueError:
+        return None
+    resolution = lookup.resolution
+    if resolution and resolution.reason == "unconfigured_instance":
+        return normalize_git_remote_project_url(lookup.remote_url)
+    if not resolution or not resolution.ref:
+        return None
+    return f"{resolution.ref.instance_id}/{resolution.ref.project_path}"
 
 
 def list_git_remotes(

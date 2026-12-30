@@ -6,13 +6,11 @@
     reviewsRoot: "",
     branch: "origin/master",
     remote: "origin",
-    ide: "codex",
     opencodeModel: "",
     useMcp: true,
     timeoutSec: 1800
   });
   const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]+$/;
-  const ALLOWED_IDES = new Set(["codex", "cursor", "opencode"]);
 
   function isValidProjectKey(value) {
     return typeof value === "string" && PROJECT_KEY_PATTERN.test(value);
@@ -53,7 +51,6 @@
       reviewsRoot: typeof value.reviewsRoot === "string" ? value.reviewsRoot.trim() : "",
       branch: typeof value.branch === "string" ? value.branch.trim() : DEFAULT_CONFIG.branch,
       remote: typeof value.remote === "string" ? value.remote.trim() : DEFAULT_CONFIG.remote,
-      ide: ALLOWED_IDES.has(value.ide) ? value.ide : DEFAULT_CONFIG.ide,
       opencodeModel: typeof value.opencodeModel === "string" ? value.opencodeModel.trim() : "",
       useMcp: typeof value.useMcp === "boolean" ? value.useMcp : DEFAULT_CONFIG.useMcp,
       timeoutSec: Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : DEFAULT_CONFIG.timeoutSec
@@ -66,7 +63,6 @@
       reviewsRoot: fields.reviewsRoot.value,
       branch: fields.branch.value,
       remote: fields.remote.value,
-      ide: fields.ide.value,
       opencodeModel: fields.opencodeModel.value,
       useMcp: fields.useMcp.checked,
       timeoutSec: fields.timeoutSec.value

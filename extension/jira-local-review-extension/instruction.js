@@ -165,8 +165,9 @@
         selection.error = "Сначала выберите MR в popup. Инструкцию можно редактировать.";
         return;
       }
-      const settings = await chrome.storage.local.get({ servicePort: 8765, serviceToken: "" });
-      const api = new root.RdvLocalReviewApi.LocalReviewApi({ port: settings.servicePort, token: settings.serviceToken });
+      const storage = chrome.storage.local;
+      const settings = await root.RdvLocalReviewApi.getServiceSettings(storage, context.service);
+      const api = new root.RdvLocalReviewApi.LocalReviewApi(settings, storage);
       const response = await api.getCommitCandidates(state.issueKey, context.init, refresh);
       await root.RdvCommitSelection.request(chrome.runtime, "read", { draftId });
       if (requestId !== selection.requestId || draftId !== selection.draft.draftId) return;
@@ -213,9 +214,15 @@
       const params = new URL(window.location.href).searchParams;
       const draftId = params.get("draftId");
       if (!draftId) {
-        selection.error = params.get("selectionUnavailable") === "config_missing"
-          ? "Чтобы выбрать коммиты, сначала настройте проект в расширении. Инструкцию можно сохранить сейчас."
-          : "Выбор коммитов недоступен. Проверьте настройки проекта и работу локального сервиса, затем откройте страницу заново из расширения. Инструкцию можно сохранить сейчас.";
+        const reason = params.get("selectionUnavailable");
+        if (reason === "remote_config_missing") {
+          selection.error = root.RdvLocalReviewApi.projectConfigMissingMessage(state.issueKey.split("-")[0]);
+        } else if (reason === "config_missing") {
+          selection.error = root.RdvLocalReviewApi.projectConfigMissingMessage(state.issueKey.split("-")[0], true);
+        } else {
+          selection.error = "Выбор коммитов недоступен. Проверьте настройки проекта и работу сервиса, затем откройте страницу заново из расширения.";
+        }
+        selection.error += " Инструкцию можно сохранить сейчас.";
         renderSelectionStatus();
         return;
       }

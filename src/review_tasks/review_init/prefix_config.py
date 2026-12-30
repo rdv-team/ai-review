@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from review_tasks.infrastructure import git as gitproc
+from review_tasks.infrastructure.json_files import write_json
 
 
 REPOSITORY_DISCOVERY_MAX_DEPTH = 3
@@ -46,9 +47,12 @@ def load_prefix_config(path: Path) -> dict[str, Any]:
 
 
 def save_prefix_config(path: Path, config: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-    path.write_bytes(payload.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"))
+    write_json(path.resolve(), config)
+
+
+def validate_entry_ide(entry: dict[str, Any]) -> None:
+    if "ide" in entry and entry["ide"] != "opencode":
+        raise ValueError("Поле ide должно иметь значение opencode.")
 
 
 def split_repository_list(value: Any) -> list[str]:

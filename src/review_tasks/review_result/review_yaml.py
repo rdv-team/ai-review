@@ -21,6 +21,7 @@ from collections.abc import Iterator
 import yaml
 from pydantic import ValidationError
 
+from review_tasks.infrastructure.text_files import read_text_required, replace_text_lf
 from review_tasks.sgr_schema import (
     ReviewResponse,
     ReviewStage1Result,
@@ -30,6 +31,7 @@ from review_tasks.sgr_schema import (
 )
 from review_tasks.sgr_schema.normalization import normalize_review_result_mapping
 from review_tasks.sgr_schema.finding import Finding
+from review_tasks.sgr_schema.stage_results import ReviewCoverage, parse_missing_context, validate_candidate_coverage
 from review_tasks.review_result.stage1_storage import (
     STAGE1_NAME,
     STAGE2_NAME,
@@ -135,6 +137,13 @@ class ReviewYamlValidationResult:
     warnings: tuple[str, ...] = ()
 
 
+def _validated_result(
+    parsed: ReviewStage2Result | ReviewResponse, coverage: ReviewCoverage,
+) -> ReviewYamlValidationResult:
+    warning = coverage.warning(has_findings=bool(parsed.findings))
+    return ReviewYamlValidationResult(parsed=parsed, warnings=(warning,) if warning else ())
+
+
 _FENCED_YAML_BLOCK_RE = re.compile(r"```yaml\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _FENCED_BLOCK_RE = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
 _YAML_DOC_START_RE = re.compile(
@@ -195,7 +204,7 @@ def validate_review_yaml_text(text: str, *, source: str = "<input>") -> ReviewYa
         )
     except ValidationError as exc:
         raise translate_validation_error(exc, source=source) from exc
-    return ReviewYamlValidationResult(parsed=parsed)
+    return _validated_result(parsed, parse_missing_context(parsed.missing_context))
 
 
 def _normalize_finding_path(value: str) -> str:
@@ -281,9 +290,9 @@ def validate_review_yaml_file(path: Path) -> ReviewYamlValidationResult:
     if path.name == STAGE2_NAME:
         stage1 = load_stage1(cwd=path.parent.parent)
         parsed = _load_stage2_text(path.read_text(encoding="utf-8"), source=str(path))
-        _validate_stage_coverage(stage1, parsed)
+        coverage = _validate_stage_coverage(stage1, parsed)
         _check_finding_line_bounds(path, parsed, stage1)
-        return ReviewYamlValidationResult(parsed=parsed)
+        return _validated_result(parsed, coverage)
     # Compatibility reader for the unchanged local service.
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -312,10 +321,12 @@ def validate_review_yaml_file(path: Path) -> ReviewYamlValidationResult:
         raise ReviewYamlError(f"{path}: YAML не разбирается: {exc}") from exc
     except ValidationError as exc:
         raise translate_validation_error(exc, source=str(path)) from exc
+    if isinstance(parsed, ReviewResponse):
+        return _validated_result(parsed, parse_missing_context(parsed.missing_context))
     return ReviewYamlValidationResult(parsed=parsed)
 
 
-def _validate_stage_coverage(stage1: ReviewStage1Result, stage2: ReviewStage2Result) -> None:
+def _validate_stage_coverage(stage1: ReviewStage1Result, stage2: ReviewStage2Result) -> ReviewCoverage:
     candidates = {candidate.name: candidate for candidate in stage1.risk_candidates.items}
     seen: dict[str, int] = {}
     for index, finding in enumerate(stage2.findings):
@@ -331,12 +342,12 @@ def _validate_stage_coverage(stage1: ReviewStage1Result, stage2: ReviewStage2Res
                 f"findings[{index}].area=`{finding.area}`, ожидалось `{candidate.area}` для candidate `{finding.name}`; "
                 f"исправьте только findings[{index}].area, Не пересоздавайте YAML целиком и повторно запустите валидацию."
             )
-    for candidate in stage1.risk_candidates.items:
-        if candidate.name not in seen:
-            raise ReviewYamlError(
-                f"candidate `{candidate.name}` не имеет finding; добавьте ровно один findings[] с name `{candidate.name}` "
-                f"и area `{candidate.area}`, Не пересоздавайте YAML целиком и повторно запустите валидацию."
-            )
+    try:
+        coverage = parse_missing_context(stage2.missing_context)
+        validate_candidate_coverage(stage1.risk_candidates.items, seen, coverage)
+    except ValueError as exc:
+        raise ReviewYamlError(f"{STAGE2_NAME}: {exc}") from exc
+    return coverage
 
 
 def expand_review_result_inputs(inputs: list[Path]) -> list[Path]:
@@ -416,6 +427,18 @@ def write_combined_result(review_info: Path, stage1: ReviewStage1Result, stage2:
     _write_atomic(review_info / "review_result.yaml", combined_mapping(stage1, stage2))
 
 
+def write_review_report(
+    review_info: Path, output: Path, *, task: str, template: Path | None = None,
+) -> None:
+    """Render the canonical stage pair and persist both report artifacts."""
+    stage1, document = read_stage_pair_for_render(review_info)
+    assert isinstance(document.parsed, ReviewStage2Result)
+    template_text = read_text_required(template) if template is not None else None
+    report_text = render_review_report([document], task=task, template_text=template_text)
+    replace_text_lf(output, report_text)
+    write_combined_result(review_info, stage1, document.parsed)
+
+
 def read_review_yaml_documents(paths: list[Path]) -> list[ReviewYamlDocument]:
     documents: list[ReviewYamlDocument] = []
     for path in paths:
@@ -431,17 +454,18 @@ def render_review_report(
     template_text: str | None = None,
 ) -> str:
     source_links = _load_source_links_for_documents(documents)
+    coverage = parse_missing_context(item for doc in documents for item in doc.parsed.missing_context)
+    has_findings = any(doc.parsed.findings for doc in documents)
+    warning = coverage.warning(has_findings=has_findings)
     issue_sections: dict[str, str] = {}
     numbers = finding_numbers(documents)
     for severity in SEVERITY_TITLES:
-        issue_sections[severity] = _render_issues(
-            documents, severity, source_links, numbers
-        )
+        if coverage.candidate_ranges and not has_findings:
+            issue_sections[severity] = "_Кандидаты не проверены._"
+        else:
+            issue_sections[severity] = _render_issues(documents, severity, source_links, numbers)
     questions = _render_questions(project_author_questions(documents, source_links))
-    missing = _render_string_list(
-        [item for doc in documents for item in doc.parsed.missing_context],
-        empty="_Не зафиксирован._",
-    )
+    missing = _render_string_list(coverage.reasons, empty="_Не зафиксирован._")
     if template_text is None:
         template_text = DEFAULT_REPORT_TEMPLATE
     values = {
@@ -455,6 +479,13 @@ def render_review_report(
     rendered = template_text
     for key, value in values.items():
         rendered = rendered.replace("{{" + key + "}}", value)
+    if warning:
+        notice = f"> **⚠ {warning}**"
+        if rendered.startswith("# "):
+            title, _, body = rendered.partition("\n")
+            rendered = f"{title}\n\n{notice}\n\n" + body.lstrip("\r\n")
+        else:
+            rendered = f"{notice}\n\n{rendered}"
     return rendered.rstrip() + "\n"
 
 

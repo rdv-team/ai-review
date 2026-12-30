@@ -23,13 +23,13 @@
         <label class="field field-wide">
           <span>Git-репозитории проекта (repoPath)</span>
           <textarea id="repoPath" rows="6" placeholder="Например: C:\projects\my-project"></textarea>
-          <small>Укажите путь к Git-репозиторию проекта, то есть к папке с кодом и историей изменений Git. Обычная папка с файлами не подойдёт. Если репозиториев несколько, добавьте каждый путь с новой строки. Можно указать общую папку, внутри которой они находятся: сервис найдёт репозитории сам.</small>
+          <small>Укажите путь к Git-репозиторию проекта на машине, где запущен сервис. Если репозиториев несколько, добавьте каждый путь с новой строки. Можно указать общую папку, внутри которой они находятся: сервис найдёт репозитории сам.</small>
         </label>
 
         <label class="field field-wide">
           <span>Папка для результатов ревью (reviewsRoot)</span>
           <input id="reviewsRoot" autocomplete="off">
-          <small>Сервис создаёт в этом каталоге отдельную папку для каждой задачи и сохраняет в ней файлы ревью. Укажите полный путь, например C:\reviews. Если каталога по указанному пути нет, сервис создаст его.</small>
+          <small>Сервис создаёт в этом каталоге отдельную папку для каждой задачи и сохраняет в ней файлы ревью. Укажите полный путь на машине, где запущен сервис. Если каталога по указанному пути нет, сервис создаст его.</small>
         </label>
 
         <div class="field-grid">
@@ -44,13 +44,9 @@
             <small>Поле remote содержит короткое имя удалённого Git-репозитория, например GitLab-проекта. Сервис использует его для загрузки веток и изменений. По умолчанию используйте origin.</small>
           </label>
           <label class="field">
-            <span>AI-агент для ревью (IDE)</span>
-            <select id="ide">
-              <option value="codex">Codex</option>
-              <option value="cursor">Cursor</option>
-              <option value="opencode">OpenCode</option>
-            </select>
-            <small>AI-агент, который будет выполнять ревью. Выберите установленный и настроенный вариант.</small>
+            <span>Модель OpenCode для ревью</span>
+            <input id="opencodeModel" autocomplete="off" placeholder="provider/model">
+            <small>Полный идентификатор provider/model для ревью проекта. Провайдер должен быть настроен в OpenCode. Пустое поле оставляет штатный выбор модели. Изменение применяется после сохранения конфигурации.</small>
           </label>
           <label class="field">
             <span>Максимальное время ревью, секунд (timeout)</span>
@@ -59,12 +55,6 @@
           </label>
         </div>
 
-        <label id="opencodeModelField" class="field" hidden>
-          <span>Модель OpenCode для ревью</span>
-          <input id="opencodeModel" autocomplete="off" placeholder="provider/model">
-          <small>Полный идентификатор provider/model для ревью проекта. Провайдер должен быть настроен в OpenCode. Пустое поле оставляет штатный выбор модели. Изменение применяется после сохранения конфигурации.</small>
-        </label>
-
         <label class="mcp-toggle">
           <input id="useMcp" type="checkbox" role="switch" checked>
           <span>Использовать MCP</span>
@@ -72,10 +62,10 @@
 
         <div class="actions">
           <button id="saveConfig" type="submit">Сохранить конфигурацию</button>
-          <button id="retryLoad" type="button" class="secondary" hidden>Повторить загрузку</button>
           <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
         </div>
       </form>
+      <button id="retryLoad" type="button" class="secondary" hidden>Повторить загрузку</button>
     </main>
     <script src="api.js"></script>
     <script src="prefix-config.js"></script>
